@@ -20,8 +20,10 @@ from openpyxl import load_workbook
 SHEET_NAME = "√ 菌落总数"
 MASTER_NAME = "迪美实验室 管理系统-2026_√ 菌落总数.xlsx"
 REQUIRED = ("单号", "样品序号", "样品名称", "细菌总数", "真菌总数", "复核状态")
+RESULT_COLUMNS = ("细菌总数", "真菌总数", "复核状态")
 AUDIT_HEADERS = ("来源图片", "单号(OCR)", "样品序号(OCR)", "样品名称(OCR)", "总表行号",
                  "样品名称(总表)", "原细菌总数", "新细菌总数", "原真菌总数", "新真菌总数", "处理状态")
+AUDIT_HEADERS += ("细菌整页原文", "细菌局部复查原文", "真菌整页原文", "真菌局部复查原文", "复查结论")
 SHEET_XML = "xl/worksheets/sheet1.xml"
 CELL_RE = re.compile(r'<c\b[^>]*\br="(?P<coord>[A-Z]+[1-9]\d*)"[^>]*(?:/>|>.*?</c>)', re.DOTALL)
 ROW_RE = re.compile(r'(?P<open><row\b[^>]*\br="(?P<row>[1-9]\d*)"[^>]*>)(?P<body>.*?)(?P<close></row>)', re.DOTALL)
@@ -80,6 +82,8 @@ def _cell_xml(coord: str, value: object, previous: str = "") -> str:
         raise ValueError(f"单元格含无效控制字符：{coord}")
     start = re.match(r"<c\b[^>]*", previous).group().rstrip("/") if previous else f'<c r="{coord}"'
     start = re.sub(r'\s+t="[^"]*"', "", start)
+    if value is None:
+        return f"{start}/>"
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return f"{start}><v>{value}</v></c>"
     return f'{start} t="inlineStr"><is><t>{escape(str(value))}</t></is></c>'
@@ -154,16 +158,50 @@ def _write_master(master_path: Path, changes: dict[int, dict[int, object]]) -> N
         check = load_workbook(temp_name, read_only=True)
         try:
             sheet = check[SHEET_NAME]
-            for rowno, columns in changes.items():
-                for column, value in columns.items():
-                    if sheet.cell(rowno, column).value != value:
+            first_row, last_row = min(changes), max(changes)
+            last_column = max(column for columns in changes.values() for column in columns)
+            checked_rows: set[int] = set()
+            for rowno, cells in enumerate(sheet.iter_rows(min_row=first_row, max_row=last_row,
+                                                          max_col=last_column, values_only=True), first_row):
+                if rowno not in changes:
+                    continue
+                checked_rows.add(rowno)
+                for column, value in changes[rowno].items():
+                    if cells[column - 1] != value:
                         raise ValueError(f"写入单元格核对失败：{_column_letter(column)}{rowno}")
+            if checked_rows != set(changes):
+                raise ValueError("写入后总表行数与预期不符")
         finally:
             check.close()
         os.replace(temp_name, master_path)
     finally:
         if os.path.exists(temp_name):
             os.unlink(temp_name)
+
+
+def clear_result_columns(master_path: Path) -> dict[str, int]:
+    """Clear OCR-owned values while preserving sample rows and workbook structure."""
+    workbook = load_workbook(master_path, read_only=True)
+    try:
+        if workbook.sheetnames != [SHEET_NAME]:
+            raise ValueError(f"总表工作表应为唯一工作表：{SHEET_NAME}")
+        sheet = workbook[SHEET_NAME]
+        headers = [cell.value for cell in sheet[1]]
+        if len(headers) != 37 or len(set(headers)) != 37 or not set(REQUIRED).issubset(headers):
+            raise ValueError("总表的 37 个字段与预期不符，停止清空")
+        columns = {name: headers.index(name) + 1 for name in RESULT_COLUMNS}
+        changes: dict[int, dict[int, object]] = defaultdict(dict)
+        counts = {name: 0 for name in RESULT_COLUMNS}
+        for rowno, row in enumerate(sheet.iter_rows(min_row=2, max_col=len(headers), values_only=True), 2):
+            for name, column in columns.items():
+                if row[column - 1] is not None:
+                    changes[rowno][column] = None
+                    counts[name] += 1
+    finally:
+        workbook.close()
+    if changes:
+        _write_master(master_path, changes)
+    return counts
 
 
 def _safe_csv(value: object) -> object:
@@ -218,9 +256,14 @@ def apply_results(master_path: Path, source_rows: list[dict[str, Any]],
         entry: dict[str, Any] = {"来源图片": source["source_name"], "单号(OCR)": source["form_number"],
              "样品序号(OCR)": source["sequence"], "样品名称(OCR)": source["sample_name"],
              "总表行号": rowno or "", "样品名称(总表)": "", "原细菌总数": "",
-             "新细菌总数": "", "原真菌总数": "", "新真菌总数": ""}
+             "新细菌总数": "", "原真菌总数": "", "新真菌总数": "",
+             "细菌整页原文": source.get("bacterial_page_raw", ""),
+             "细菌局部复查原文": source.get("bacterial_review_raw", ""),
+             "真菌整页原文": source.get("fungal_page_raw", ""),
+             "真菌局部复查原文": source.get("fungal_review_raw", ""),
+             "复查结论": source.get("review_issue", "")}
         if rowno is None:
-            entry["处理状态"] = "无匹配" if not candidates else f"匹配到 {len(candidates)} 行，未写入"
+            entry["处理状态"] = source.get("match_issue") or ("无匹配" if not candidates else f"匹配到 {len(candidates)} 行，未写入")
             entry["_exception"] = True
             audit.append(entry)
             continue
@@ -231,7 +274,8 @@ def apply_results(master_path: Path, source_rows: list[dict[str, Any]],
                       "原真菌总数": fungi.value})
         if source.get("skip_write"):
             entry.update({"新细菌总数": bacteria.value, "新真菌总数": fungi.value,
-                          "处理状态": source["match_issue"] + "，未写入", "_exception": True})
+                          "处理状态": source["match_issue"] if "未写入" in source["match_issue"] else source["match_issue"] + "，未写入",
+                          "_exception": True})
             audit.append(entry)
             continue
         if source_keys[key] > 1:
@@ -248,6 +292,8 @@ def apply_results(master_path: Path, source_rows: list[dict[str, Any]],
             reasons.append("OCR 样品名称不清")
         if source["match_issue"]:
             reasons.append(source["match_issue"])
+        if source.get("review_issue"):
+            reasons.append(source["review_issue"])
         for kind, label, cell in (("bacterial", "细菌", bacteria), ("fungal", "真菌", fungi)):
             value = source[f"{kind}_value"]
             issue = source[f"{kind}_issue"]
@@ -265,7 +311,7 @@ def apply_results(master_path: Path, source_rows: list[dict[str, Any]],
         entry.update({"新细菌总数": changes.get(rowno, {}).get(bacteria.column, bacteria.value),
                       "新真菌总数": changes.get(rowno, {}).get(fungi.column, fungi.value),
                       "处理状态": status,
-                      "_exception": bool(source["name_uncertain"] or source["match_issue"]
+                      "_exception": bool(source["name_uncertain"] or source["match_issue"] or source.get("review_issue")
                                          or source["bacterial_issue"] or source["fungal_issue"]
                                          or normalized_name(current_name) != normalized_name(source["sample_name"]))})
         audit.append(entry)

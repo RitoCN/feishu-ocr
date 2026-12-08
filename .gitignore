@@ -8,3 +8,5 @@ __pycache__/
 已识别图片/*
 待识别图片/*
 !.gitkeep
+.test-state/
+.test-state-stage-*/

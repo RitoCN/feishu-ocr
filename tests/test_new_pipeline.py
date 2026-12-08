@@ -15,7 +15,8 @@ from openpyxl.worksheet.datavalidation import DataValidation
 
 from ocr_lab.cli import process
 from ocr_lab.master import MASTER_NAME, SHEET_NAME, apply_results, write_audit
-from ocr_lab.records import ExtractionError, build_rows, normalize_result
+from ocr_lab.records import ExtractionError, build_rows, missing_rows, normalize_result
+from ocr_lab.review import is_blank_scan, needs_review, review_page
 from ocr_lab.store import connect
 
 
@@ -73,6 +74,40 @@ class NewPipelineTests(unittest.TestCase):
         with self.assertRaises(ExtractionError):
             rows({"sequence": 1, "colony_count_raw": "20"})
 
+    def test_review_prefers_enlarged_decimal_and_audits_disagreement(self):
+        original = rows(sample(bacteria="35×10^3", fungi="<10"))[0]
+        original["review_issue"] = ""
+        response = json.dumps({"samples": [{"sequence": 1, "bacterial_count_raw": "3.5×10^3",
+                                           "bacterial_uncertain": False, "fungal_count_raw": "<10",
+                                           "fungal_uncertain": False}]})
+        with patch("ocr_lab.review.result_strip", return_value=b"crop"), \
+             patch("ocr_lab.review.recognize_bytes", return_value=response):
+            review_page(b"image", [original])
+        self.assertEqual(original["bacterial_value"], "3.5×10^3")
+        self.assertEqual(original["bacterial_page_raw"], "35×10^3")
+        self.assertEqual(original["bacterial_review_raw"], "3.5×10^3")
+        self.assertIn("需人工确认", original["review_issue"])
+
+    def test_review_failure_retains_page_value(self):
+        original = rows(sample(bacteria="32", fungi="<10"))[0]
+        with patch("ocr_lab.review.result_strip", return_value=b"crop"), \
+             patch("ocr_lab.review.recognize_bytes", side_effect=RuntimeError("offline")):
+            review_page(b"image", [original])
+        self.assertEqual(original["bacterial_value"], "32")
+        self.assertIn("局部复查失败", original["review_issue"])
+
+    def test_blank_scan_detection(self):
+        from io import BytesIO
+        from PIL import Image, ImageDraw
+        blank = BytesIO()
+        Image.new("RGB", (600, 900), "white").save(blank, format="PNG")
+        self.assertTrue(is_blank_scan(blank.getvalue()))
+        marked = Image.new("RGB", (600, 900), "white")
+        ImageDraw.Draw(marked).rectangle((20, 20, 250, 600), fill="black")
+        content = BytesIO()
+        marked.save(content, format="PNG")
+        self.assertFalse(is_blank_scan(content.getvalue()))
+
     def test_only_target_cells_and_original_package_remain(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = make_master(Path(temporary))
@@ -112,7 +147,7 @@ class NewPipelineTests(unittest.TestCase):
             duplicate_audit = apply_results(path, duplicates)
             self.assertTrue(all("多个 OCR" in item["处理状态"]
                                 for item in duplicate_audit if item["样品序号(OCR)"] == 2))
-            missing = rows(sample(sequence=1), count=2)[1]
+            missing = missing_rows("2026-DM-0001", 2, {1}, "photo.jpg")[0]
             self.assertTrue(missing["skip_write"])
             self.assertTrue(apply_results(path, [missing])[0]["_exception"])
             self.assertEqual(path.read_bytes(), original)

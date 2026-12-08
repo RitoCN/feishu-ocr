@@ -25,8 +25,8 @@ def parse_model_json(content: str) -> dict[str, Any]:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
         raise ExtractionError(f"模型输出不是有效 JSON：{exc.msg}") from exc
-    if not isinstance(data, dict) or not isinstance(data.get("samples"), list) or not data["samples"]:
-        raise ExtractionError("模型输出缺少非空 samples 数组")
+    if not isinstance(data, dict) or not isinstance(data.get("samples"), list):
+        raise ExtractionError("模型输出缺少 samples 数组")
     return data
 
 
@@ -79,10 +79,6 @@ def build_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(header, dict):
         header = {}
     source_rows = data["samples"]
-    expected = clean_text(header.get("sample_count"))
-    expected_count = int(expected) if expected.isdigit() else None
-    count_issue = (f"表头数量 {expected_count} 与识别行数 {len(source_rows)} 不一致"
-                   if expected_count is not None and expected_count != len(source_rows) else "")
     rows: list[dict[str, Any]] = []
     seen: set[int] = set()
     for position, item in enumerate(source_rows, 1):
@@ -102,7 +98,7 @@ def build_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
             "sequence": sequence,
             "sample_name": clean_text(item.get("sample_name")),
             "name_uncertain": item.get("name_uncertain") is not False,
-            "match_issue": count_issue,
+            "match_issue": "",
             "skip_write": False,
         }
         for kind in ("bacterial", "fungal"):
@@ -111,17 +107,20 @@ def build_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
             if item.get(f"{kind}_uncertain") is not False:
                 issue = "模型标记字迹不清"
             row[f"{kind}_raw"] = raw
+            row[f"{kind}_page_raw"] = raw
+            row[f"{kind}_review_raw"] = ""
             row[f"{kind}_value"] = value if not issue else ""
             row[f"{kind}_issue"] = issue
         rows.append(row)
-    if expected_count is not None and 0 < expected_count <= 200:
-        for sequence in sorted(set(range(1, expected_count + 1)) - seen):
-            rows.append({
-                "form_number": clean_text(header.get("form_number")),
-                "sequence": sequence, "sample_name": "", "name_uncertain": True,
-                "match_issue": "模型遗漏该序号", "skip_write": True,
-                "bacterial_raw": "", "bacterial_value": "", "bacterial_issue": "结果空白",
-                "fungal_raw": "", "fungal_value": "", "fungal_issue": "结果空白",
-            })
-        rows.sort(key=lambda row: row["sequence"])
     return rows
+
+
+def missing_rows(form_number: str, expected_count: int, seen: set[int], source_name: str) -> list[dict[str, Any]]:
+    """Report missing samples only after all pages of one form were processed."""
+    return [{
+        "form_number": form_number, "sequence": sequence, "sample_name": "",
+        "name_uncertain": True, "match_issue": "整张单据遗漏该序号", "skip_write": True,
+        "source_name": source_name, "review_issue": "",
+        **{f"{kind}_{field}": "" for kind in ("bacterial", "fungal")
+           for field in ("raw", "page_raw", "review_raw", "value", "issue")},
+    } for sequence in sorted(set(range(1, expected_count + 1)) - seen)]

@@ -6,13 +6,41 @@
 
 需要 Python 3.11 或更新版本。安装 requirements.txt，设置 DASHSCOPE_API_KEY 后运行 python run.py run。把 JPG、JPEG、PNG 或 PDF 放在 待识别图片/。可用 DASHSCOPE_MODEL 和 DASHSCOPE_BASE_URL 覆盖模型与接口。
 
+## 桌面界面
+
+Windows 用户首次使用时，双击 `首次使用-安装环境.bat` 安装项目依赖并打开工具；之后双击 `打开OCR工具.bat` 即可启动。也可以在项目目录运行 `python run.py gui`。界面可以选择扫描图片或 PDF、输入本次使用的 API Key、查看识别进度，并打开核对清单和异常清单。启动失败时，窗口会保留错误信息，详细记录保存在项目目录的 `ocr_startup.log` 或 `ocr_install.log`。
+
+首次使用前，需要安装 Python 3.11 或更新版本及 `requirements.txt` 中的依赖，并配置可用的 OCR 服务 API Key。API Key 在界面关闭后不会保存在项目文件中；也可继续使用系统环境变量 `DASHSCOPE_API_KEY`。识别时，扫描件会发送到当前配置的 OCR 模型接口。开始识别前请关闭 Excel 中已打开的业务总表，并自行保留备份副本。
+
 ## 处理规则
 
 - 细菌、真菌分别校验；不清晰的一项保留原值。普通数字写 Excel 数值，比较符与科学计数法作为文本保存。
+- PDF 续页按同一文件内的单号与连续样品序号继承单号；空白页跳过，样品数量按整张单据核对。科学计数法、小数和多位手写整数会经放大局部复查；与整页结果冲突时采用局部结果回填，并标记需人工确认。
 - 无匹配、重复业务键与模型遗漏序号都不回填，写入 输出数据/本次OCR异常清单.csv。
 - 输出数据/本次OCR核对清单.csv 记录来源、匹配行、覆盖前后数值及状态。
+- 核对清单也记录整页与局部复查原文以及复查结论；有分歧的行进入异常清单。
 - 原图成功后归档至 已识别图片/；输出数据/ocr_runs.sqlite3 记录处理哈希和失败信息。重复原图默认跳过，保护后续人工修改。
 - 在同目录临时生成 XLSX，校验后原子替换业务总表。原有 37 个表头、行数、其他单元格和数据验证不改。不自动备份总表。
+
+## 可重复测试
+
+首次使用先运行：
+
+```text
+python run.py test-init
+```
+
+该命令会在 `.test-state/initial/` 保存当前总表、输入图片、归档图片、SQLite 和清单；同时保留单号、样品序号、样品名称及其他字段，只清空总表的“细菌总数”“真菌总数”“复核状态”三列，并建立干净的测试目录。
+
+每轮测试：
+
+```text
+python run.py test-reset
+# 把本轮图片或 PDF 放入 .test-state/current/待识别图片/
+python run.py test-run
+```
+
+`test-reset` 会把上一轮完整目录移动到 `.test-state/previous/`，再从基线重建当前目录，因此图片、清单和去重记录都会重新开始。当前测试总表位于 `.test-state/current/输出数据/`。正式流程仍使用 `python run.py run`，不会自动新增总表样品行。
 
 ## 验证
 

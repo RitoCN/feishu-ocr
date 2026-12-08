@@ -9,11 +9,13 @@ import shutil
 import sys
 from pathlib import Path
 
-from .records import ExtractionError, build_rows, parse_model_json
-from .master import MASTER_NAME, apply_results, write_audit
+from .records import ExtractionError, build_rows, missing_rows, parse_model_json
+from .master import MASTER_NAME, apply_results, normalized_form, write_audit
 from .model import ModelError, recognize, recognize_bytes
 from .pdf import read_pages
+from .review import is_blank_scan, needs_review, review_page
 from .store import connect, mark_processed, processed, save_failure
+from .testing import initialize_test, reset_test, test_current
 
 ROOT = Path(__file__).resolve().parent.parent
 INPUT_TYPES = {".jpg", ".jpeg", ".png", ".pdf"}
@@ -96,16 +98,72 @@ def process(root: Path) -> int:
                 continue
             file_failed = False
             file_identities: list[str] = []
+            form = ""
+            form_key = ""
+            expected_count = None
+            last_sequence = 0
+            form_rows: dict[str, list[dict]] = {}
+            form_counts: dict[str, int] = {}
+            form_sources: dict[str, str] = {}
+            form_names: dict[str, str] = {}
+            file_pending: list[tuple[str, str, list[dict]]] = []
             for identity, source_name, image, mime in work:
                 if processed(db, identity):
                     skipped += 1
                     continue
                 try:
+                    if image is not None and is_blank_scan(image):
+                        file_identities.append(identity)
+                        file_pending.append((identity, source_name, []))
+                        print(f"空白页跳过：{source_name}")
+                        continue
                     response = recognize_bytes(image, mime, prompt) if image is not None else recognize(path, prompt)
-                    rows = build_rows(parse_model_json(response))
+                    data = parse_model_json(response)
+                    rows = build_rows(data)
+                    header = data.get("header") if isinstance(data.get("header"), dict) else {}
+                    page_form = str(header.get("form_number") or "").strip()
+                    page_key = normalized_form(page_form)
+                    count_text = str(header.get("sample_count") or "").strip()
+                    page_count = int(count_text) if count_text.isdecimal() and 0 < int(count_text) <= 200 else None
+                    if image is not None:
+                        if page_form:
+                            if page_key != form_key:
+                                form = page_form
+                                form_key = page_key
+                                expected_count = page_count
+                                last_sequence = 0
+                            elif page_count is not None and expected_count is None:
+                                expected_count = page_count
+                            if rows and (min(row["sequence"] for row in rows) != last_sequence + 1 or
+                                         (expected_count is not None and max(row["sequence"] for row in rows) > expected_count)):
+                                for row in rows:
+                                    row["match_issue"] = "单据序号不连续或超出样品总数，未写入"
+                                    row["skip_write"] = True
+                        elif form and rows:
+                            first = min(row["sequence"] for row in rows)
+                            if first == last_sequence + 1 and (expected_count is None or max(row["sequence"] for row in rows) <= expected_count):
+                                for row in rows:
+                                    row["form_number"] = form
+                            else:
+                                for row in rows:
+                                    row["match_issue"] = "续页序号不连续或超出单据总数，未写入"
+                                    row["skip_write"] = True
+                        elif rows:
+                            for row in rows:
+                                row["match_issue"] = "续页缺少可继承单号，未写入"
+                                row["skip_write"] = True
+                        if form and rows and all(normalized_form(row["form_number"]) == form_key and not row["skip_write"] for row in rows):
+                            last_sequence = max(row["sequence"] for row in rows)
+                            form_rows.setdefault(form_key, []).extend(rows)
+                            form_sources[form_key] = source_name
+                            form_names[form_key] = form
+                            if expected_count is not None:
+                                form_counts[form_key] = expected_count
+                        if rows and any(needs_review(row) for row in rows):
+                            review_page(image, rows)
                     for row in rows:
                         row["source_name"] = source_name
-                    pending.append((identity, source_name, rows))
+                    file_pending.append((identity, source_name, rows))
                     file_identities.append(identity)
                     print(f"已识别：{source_name}，{len(rows)} 条样品")
                 except (ModelError, ExtractionError, OSError, ValueError, KeyError, PermissionError) as exc:
@@ -114,6 +172,17 @@ def process(root: Path) -> int:
                     print(f"处理失败：{source_name}: {exc}", file=sys.stderr)
                     failed += 1
                     file_failed = True
+            if not file_failed and path.suffix.lower() == ".pdf":
+                for key, expected in form_counts.items():
+                    seen = {row["sequence"] for row in form_rows.get(key, [])}
+                    missing = missing_rows(form_names[key], expected, seen, form_sources[key])
+                    if missing:
+                        for _, source_name, rows in file_pending:
+                            if source_name == form_sources[key]:
+                                rows.extend(missing)
+                                break
+            if not file_failed or path.suffix.lower() != ".pdf":
+                pending.extend(file_pending)
             if not file_failed:
                 file_work.append((path, image_hash, file_identities))
         if pending:
@@ -150,8 +219,34 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=ROOT, help="项目根目录")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("run", help="识别新图片并更新业务总表")
+    commands.add_parser("gui", help="打开桌面 OCR 工具")
+    commands.add_parser("test-init", help="备份现有数据、清空总表结果并建立测试基线")
+    commands.add_parser("test-reset", help="保存上一轮测试并重建干净测试目录")
+    commands.add_parser("test-run", help="仅在独立测试目录识别图片")
     args = parser.parse_args(argv)
-    return process(args.root.resolve())
+    root = args.root.resolve()
+    try:
+        if args.command == "gui":
+            from .gui import launch
+
+            return launch(root)
+        if args.command == "test-init":
+            counts = initialize_test(root)
+            print("测试基线已建立；总表清空：" + "，".join(f"{name} {count} 格" for name, count in counts.items()))
+            print(f"原始快照：{root / '.test-state' / 'initial'}")
+            print(f"测试图片请放入：{root / '.test-state' / 'current' / '待识别图片'}")
+            return 0
+        if args.command == "test-reset":
+            current = reset_test(root)
+            print(f"已重置测试目录：{current}")
+            print(f"上一轮快照：{root / '.test-state' / 'previous'}")
+            return 0
+        if args.command == "test-run":
+            return process(test_current(root))
+        return process(root)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"操作失败：{exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
