@@ -8,6 +8,10 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 
+SUPERSCRIPT_TO_ASCII = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
+ASCII_TO_SUPERSCRIPT = str.maketrans("0123456789+-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻")
+
+
 class ExtractionError(ValueError):
     pass
 
@@ -38,7 +42,6 @@ def normalize_result(raw: str) -> tuple[str, str]:
     """Return safe display text and a reason if the result cannot be used."""
     if not raw.strip():
         return "", "结果空白"
-    superscript = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
     text = raw.strip().replace("，", "").replace(",", "")
     text = text.replace("．", ".").replace("＜", "<").replace("≤", "<=")
     text = text.replace("＞", ">").replace("≥", ">=").replace("＝", "=")
@@ -47,7 +50,7 @@ def normalize_result(raw: str) -> tuple[str, str]:
     text = re.sub(r"CFU/(?:g|ml)$", "", text, flags=re.IGNORECASE)
     text = text.replace("X", "x")
     text = re.sub(r"([x*]10)([⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+)$",
-                  lambda m: m.group(1) + "^" + m.group(2).translate(superscript), text)
+                  lambda m: m.group(1) + "^" + m.group(2).translate(SUPERSCRIPT_TO_ASCII), text)
     text = re.sub(r"([x*]10)\(([+-]?\d+)\)$", r"\1^\2", text)
     match = re.fullmatch(
         r"(?P<op><=|>=|<|>|=)?(?P<num>\d+(?:\.\d+)?)(?:[x*]10\^(?P<power>[+-]?\d+)|[eE](?P<epower>[+-]?\d+))?",
@@ -70,7 +73,8 @@ def normalize_result(raw: str) -> tuple[str, str]:
     if len(number.normalize().as_tuple().digits) > 15 or number > Decimal("1e15"):
         return "", "数字超出 Excel 精度范围"
     if power is not None:
-        return f"{operator}{match.group('num')}×10^{int(power)}", ""
+        exponent = str(int(power)).translate(ASCII_TO_SUPERSCRIPT)
+        return f"{operator}{match.group('num')}×10{exponent}", ""
     return f"{operator}{format(number.normalize(), 'f')}", ""
 
 

@@ -134,7 +134,7 @@ class OCRWindow:
         ttk.Label(right, text="写入范围", style="Section.TLabel").pack(anchor="w")
         ttk.Label(
             right,
-            text="只更新总表中已有样品对应的“细菌总数”“真菌总数”和“复核状态”。无法可靠识别或无法匹配的结果会保留原值，并记录到异常清单。",
+            text="只更新总表中已有样品对应的“细菌总数”“真菌总数”和“复核状态”。无法确认或无法匹配的项目会在合并核对清单中以颜色提示。",
             style="Hint.TLabel",
             wraplength=290,
             justify="left",
@@ -152,8 +152,7 @@ class OCRWindow:
         ttk.Separator(right).pack(fill="x", pady=(14, 12))
         ttk.Label(right, text="结果与记录", style="Section.TLabel").pack(anchor="w")
         ttk.Button(right, text="打开输出文件夹", command=lambda: self.open_path(self.output)).pack(fill="x", pady=(9, 5))
-        ttk.Button(right, text="查看本次核对清单", command=lambda: self.open_path(self.output / "本次OCR核对清单.csv")).pack(fill="x", pady=5)
-        ttk.Button(right, text="查看本次异常清单", command=lambda: self.open_path(self.output / "本次OCR异常清单.csv")).pack(fill="x", pady=5)
+        ttk.Button(right, text="打开本次核对清单", command=lambda: self.open_path(self.output / "本次OCR核对清单.xlsx")).pack(fill="x", pady=5)
         ttk.Label(
             right,
             text=f"当前模型：{os.environ.get('DASHSCOPE_MODEL', DEFAULT_MODEL)}\n业务总表：{MASTER_NAME}",
@@ -301,7 +300,8 @@ class OCRWindow:
         details = (
             f"本次将处理待处理列表中的 {len(files)} 个文件。\n\n"
             "图片和 PDF 页面会发送到配置的 OCR 模型接口进行识别。成功后，程序会按单号和样品序号匹配现有总表，"
-            "只更新细菌总数、真菌总数和复核状态。无法确认或无法匹配的项目会保留原值并记入异常清单。\n\n"
+            "只更新细菌总数、真菌总数和复核状态。无法确认或无法匹配的项目会保留原值，并在合并核对清单中标色提示。\n\n"
+            "以前处理过的图片再次加入也会重新识别，可能覆盖总表中之后的手工修改。\n\n"
             "建议先关闭 Excel 中已打开的总表，并保留一份备份副本。\n\n"
             "是否继续？"
         )
@@ -354,10 +354,10 @@ class OCRWindow:
                     self.running = False
                     self.refresh_files()
                     if value == 0:
-                        self.status.set("处理完成。请查看核对清单，并复核标记为异常的项目。")
-                        self._append_log("处理完成。")
+                        self.status.set("处理完成。请查看核对清单中的颜色标记：绿色正常、黄色待核对、红色异常。")
+                        self._append_log("处理完成。详细记录已保存到输出数据/日志。")
                     else:
-                        self.status.set("处理结束，存在失败项。请查看处理记录和异常清单。")
+                        self.status.set("处理结束，存在失败项。请查看本次核对清单中的红色行和处理记录。")
                         self._append_log(f"处理结束，程序返回代码：{value}")
                 elif kind == "launch_error":
                     self.running = False

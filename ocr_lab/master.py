@@ -15,7 +15,8 @@ from typing import Any
 from xml.sax.saxutils import escape
 from zipfile import ZipFile
 
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 SHEET_NAME = "√ 菌落总数"
 MASTER_NAME = "迪美实验室 管理系统-2026_√ 菌落总数.xlsx"
@@ -23,7 +24,9 @@ REQUIRED = ("单号", "样品序号", "样品名称", "细菌总数", "真菌总
 RESULT_COLUMNS = ("细菌总数", "真菌总数", "复核状态")
 AUDIT_HEADERS = ("来源图片", "单号(OCR)", "样品序号(OCR)", "样品名称(OCR)", "总表行号",
                  "样品名称(总表)", "原细菌总数", "新细菌总数", "原真菌总数", "新真菌总数", "处理状态")
-AUDIT_HEADERS += ("细菌整页原文", "细菌局部复查原文", "真菌整页原文", "真菌局部复查原文", "复查结论")
+AUDIT_HEADERS += ("细菌整页原文", "细菌局部复查原文", "真菌整页原文", "真菌局部复查原文", "复查结论",
+                  "单号(总表)", "样品序号(总表)")
+OPERATOR_HEADERS = ("样品单号", "样品序号", "样品名称", "细菌结果（CFU/g）", "真菌结果（CFU/g）")
 SHEET_XML = "xl/worksheets/sheet1.xml"
 CELL_RE = re.compile(r'<c\b[^>]*\br="(?P<coord>[A-Z]+[1-9]\d*)"[^>]*(?:/>|>.*?</c>)', re.DOTALL)
 ROW_RE = re.compile(r'(?P<open><row\b[^>]*\br="(?P<row>[1-9]\d*)"[^>]*>)(?P<body>.*?)(?P<close></row>)', re.DOTALL)
@@ -210,14 +213,113 @@ def _safe_csv(value: object) -> object:
     return value
 
 
-def write_audit(path: Path, rows: list[dict[str, Any]]) -> None:
+def _write_csv(path: Path, headers: tuple[str, ...], rows: list[dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(prefix=".ocr_audit_", suffix=".csv", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8-sig", newline="") as stream:
-            writer = csv.DictWriter(stream, fieldnames=AUDIT_HEADERS)
+            writer = csv.DictWriter(stream, fieldnames=headers)
             writer.writeheader()
-            writer.writerows([{key: _safe_csv(row.get(key, "")) for key in AUDIT_HEADERS} for row in rows])
+            writer.writerows([{key: _safe_csv(row.get(key, "")) for key in headers} for row in rows])
+        os.replace(temp_name, path)
+    finally:
+        if os.path.exists(temp_name):
+            os.unlink(temp_name)
+
+
+def write_audit(path: Path, rows: list[dict[str, Any]]) -> None:
+    """Write the full recognition and matching details for troubleshooting."""
+    _write_csv(path, AUDIT_HEADERS, rows)
+
+
+def _operator_report_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Use master identifiers and keep one visible row per master sample."""
+    by_master_row: dict[int, dict[str, Any]] = {}
+    unmatched: list[dict[str, Any]] = []
+    for row in rows:
+        master_row = row.get("_master_row")
+        if isinstance(master_row, int):
+            by_master_row[master_row] = row
+        else:
+            unmatched.append(row)
+    return [by_master_row[rowno] for rowno in sorted(by_master_row)] + unmatched
+
+
+def write_operator_report(path: Path, rows: list[dict[str, Any]]) -> None:
+    """Write one color-coded workbook for normal, review, and exception rows."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "本次核对"
+    sheet.sheet_view.showGridLines = False
+    sheet.merge_cells("A1:E1")
+    title = sheet["A1"]
+    title.value = "本次 OCR 核对清单"
+    title.font = Font(name="Microsoft YaHei UI", size=15, bold=True, color="FFFFFF")
+    title.fill = PatternFill("solid", fgColor="17365D")
+    title.alignment = Alignment(vertical="center")
+    sheet.row_dimensions[1].height = 30
+
+    legend = (("正常核对", "E2F0D9"), ("待核对", "FFF2CC"), ("异常", "F4CCCC"))
+    for column, (label, color) in enumerate(legend, 1):
+        cell = sheet.cell(2, column, label)
+        cell.fill = PatternFill("solid", fgColor=color)
+        cell.font = Font(name="Microsoft YaHei UI", bold=True, color="404040")
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+    sheet.row_dimensions[2].height = 22
+
+    header_fill = PatternFill("solid", fgColor="D9E2F3")
+    thin_gray = Side(style="thin", color="D9E1F2")
+    border = Border(left=thin_gray, right=thin_gray, top=thin_gray, bottom=thin_gray)
+    for column, heading in enumerate(OPERATOR_HEADERS, 1):
+        cell = sheet.cell(3, column, heading)
+        cell.fill = header_fill
+        cell.font = Font(name="Microsoft YaHei UI", bold=True, color="17365D")
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = border
+    sheet.row_dimensions[3].height = 24
+
+    fills = {
+        "normal": PatternFill("solid", fgColor="E2F0D9"),
+        "review": PatternFill("solid", fgColor="FFF2CC"),
+        "exception": PatternFill("solid", fgColor="F4CCCC"),
+    }
+    display_rows = _operator_report_rows(rows)
+    for row_number, item in enumerate(display_rows, 4):
+        values = (
+            item.get("单号(总表)") or item.get("单号(OCR)", ""),
+            item.get("样品序号(总表)") or item.get("样品序号(OCR)", ""),
+            item.get("样品名称(总表)") or item.get("样品名称(OCR)", ""),
+            item.get("新细菌总数", ""),
+            item.get("新真菌总数", ""),
+        )
+        severity = item.get("_severity", "exception")
+        fill = fills.get(severity, fills["exception"])
+        for column, value in enumerate(values, 1):
+            cell = sheet.cell(row_number, column, _safe_csv(value))
+            cell.fill = fill
+            cell.border = border
+            cell.alignment = Alignment(vertical="center", horizontal="left" if column == 3 else "center")
+            cell.font = Font(name="Microsoft YaHei UI", size=10, color="202020")
+        sheet.row_dimensions[row_number].height = 22
+
+    widths = (22, 13, 32, 22, 22)
+    for column, width in enumerate(widths, 1):
+        sheet.column_dimensions[chr(64 + column)].width = width
+    sheet.freeze_panes = "A4"
+    if display_rows:
+        sheet.auto_filter.ref = f"A3:E{len(display_rows) + 3}"
+    sheet.sheet_properties.pageSetUpPr.fitToPage = True
+    sheet.page_setup.orientation = "landscape"
+    sheet.page_setup.fitToWidth = 1
+    sheet.page_setup.fitToHeight = 0
+    sheet.print_title_rows = "1:3"
+
+    fd, temp_name = tempfile.mkstemp(prefix=".ocr_report_", suffix=".xlsx", dir=path.parent)
+    os.close(fd)
+    try:
+        workbook.save(temp_name)
+        workbook.close()
         os.replace(temp_name, path)
     finally:
         if os.path.exists(temp_name):
@@ -244,10 +346,18 @@ def apply_results(master_path: Path, source_rows: list[dict[str, Any]],
         if all(key):
             index[key].append(rowno)
     audit: list[dict[str, Any]] = []
-    source_keys = Counter(
-        (normalized_form(row["form_number"]), normalized_sequence(row["sequence"]))
-        for row in source_rows if not row.get("skip_write")
-    )
+    source_keys: Counter[tuple[str, str]] = Counter()
+    counted_sources: set[tuple[tuple[str, str], str]] = set()
+    for position, row in enumerate(source_rows):
+        if row.get("skip_write"):
+            continue
+        key = (normalized_form(row["form_number"]), normalized_sequence(row["sequence"]))
+        identity = row.get("_source_identity")
+        source_id = str(identity) if identity else f"row:{position}"
+        marker = (key, source_id)
+        if marker not in counted_sources:
+            source_keys[key] += 1
+            counted_sources.add(marker)
     changes: dict[int, dict[int, object]] = defaultdict(dict)
     for source in source_rows:
         key = (normalized_form(source["form_number"]), normalized_sequence(source["sequence"]))
@@ -261,26 +371,33 @@ def apply_results(master_path: Path, source_rows: list[dict[str, Any]],
              "细菌局部复查原文": source.get("bacterial_review_raw", ""),
              "真菌整页原文": source.get("fungal_page_raw", ""),
              "真菌局部复查原文": source.get("fungal_review_raw", ""),
-             "复查结论": source.get("review_issue", "")}
+             "复查结论": source.get("review_issue", ""),
+             "单号(总表)": "", "样品序号(总表)": "",
+             "_master_row": rowno, "_severity": "exception"}
         if rowno is None:
             entry["处理状态"] = source.get("match_issue") or ("无匹配" if not candidates else f"匹配到 {len(candidates)} 行，未写入")
+            entry["新细菌总数"] = source.get("bacterial_value", "")
+            entry["新真菌总数"] = source.get("fungal_value", "")
             entry["_exception"] = True
             audit.append(entry)
             continue
         current_name = sheet.cell(rowno, cols["样品名称"]).value
+        master_form = sheet.cell(rowno, cols["单号"]).value
+        master_sequence = sheet.cell(rowno, cols["样品序号"]).value
         bacteria = sheet.cell(rowno, cols["细菌总数"])
         fungi = sheet.cell(rowno, cols["真菌总数"])
-        entry.update({"样品名称(总表)": current_name or "", "原细菌总数": bacteria.value,
+        entry.update({"单号(总表)": master_form, "样品序号(总表)": master_sequence,
+                      "样品名称(总表)": current_name or "", "原细菌总数": bacteria.value,
                       "原真菌总数": fungi.value})
         if source.get("skip_write"):
             entry.update({"新细菌总数": bacteria.value, "新真菌总数": fungi.value,
                           "处理状态": source["match_issue"] if "未写入" in source["match_issue"] else source["match_issue"] + "，未写入",
-                          "_exception": True})
+                          "_exception": True, "_severity": "exception"})
             audit.append(entry)
             continue
         if source_keys[key] > 1:
             entry["处理状态"] = "多个 OCR 结果对应同一行，未写入"
-            entry["_exception"] = True
+            entry.update({"_exception": True, "_severity": "exception"})
             entry["新细菌总数"] = bacteria.value
             entry["新真菌总数"] = fungi.value
             audit.append(entry)
@@ -308,12 +425,14 @@ def apply_results(master_path: Path, source_rows: list[dict[str, Any]],
         status_cell = sheet.cell(rowno, cols["复核状态"])
         if status_cell.value != status:
             changes[rowno][status_cell.column] = status
+        is_exception = bool(source["name_uncertain"] or source["match_issue"] or source.get("review_issue")
+                            or source["bacterial_issue"] or source["fungal_issue"]
+                            or normalized_name(current_name) != normalized_name(source["sample_name"]))
         entry.update({"新细菌总数": changes.get(rowno, {}).get(bacteria.column, bacteria.value),
                       "新真菌总数": changes.get(rowno, {}).get(fungi.column, fungi.value),
                       "处理状态": status,
-                      "_exception": bool(source["name_uncertain"] or source["match_issue"] or source.get("review_issue")
-                                         or source["bacterial_issue"] or source["fungal_issue"]
-                                         or normalized_name(current_name) != normalized_name(source["sample_name"]))})
+                      "_exception": is_exception,
+                      "_severity": "review" if is_exception else "normal"})
         audit.append(entry)
     workbook.close()
     if audit_path is not None:

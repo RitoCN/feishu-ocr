@@ -7,10 +7,11 @@ import hashlib
 import os
 import shutil
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from .records import ExtractionError, build_rows, missing_rows, parse_model_json
-from .master import MASTER_NAME, apply_results, normalized_form, write_audit
+from .master import MASTER_NAME, apply_results, normalized_form, write_audit, write_operator_report
 from .model import ModelError, recognize, recognize_bytes
 from .pdf import read_pages
 from .review import is_blank_scan, needs_review, review_page
@@ -53,6 +54,31 @@ def failure_audit(source_name: str, reason: str) -> dict:
             "新真菌总数": "", "处理状态": f"识别失败，未写入：{reason}", "_exception": True}
 
 
+def detailed_log_paths(output: Path) -> tuple[Path, Path]:
+    log_dir = output / "日志"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    return (log_dir / f"核对详情_{timestamp}.csv",
+            log_dir / f"异常详情_{timestamp}.csv")
+
+
+def archive_legacy_reports(output: Path) -> None:
+    """Move the previous separate operator CSVs aside so only the workbook is current."""
+    legacy = [output / "本次OCR核对清单.csv", output / "本次OCR异常清单.csv"]
+    existing = [path for path in legacy if path.is_file()]
+    if not existing:
+        return
+    log_dir = output / "日志"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    for path in existing:
+        archived = log_dir / f"旧版_{path.stem}_{timestamp}.csv"
+        try:
+            shutil.move(str(path), str(archived))
+        except OSError as exc:
+            print(f"无法归档旧版清单 {path.name}: {exc}", file=sys.stderr)
+
+
 def process(root: Path) -> int:
     incoming = root / "待识别图片"
     archive = root / "已识别图片"
@@ -73,17 +99,12 @@ def process(root: Path) -> int:
     audit: list[dict] = []
     failures: list[dict] = []
     pending: list[tuple[str, str, list[dict]]] = []
-    ok = skipped = failed = 0
+    ok = failed = 0
     with connect(output / "ocr_runs.sqlite3") as db:
         file_work: list[tuple[Path, str, list[str]]] = []
-        seen_hashes: set[str] = set()
         for path in files:
             try:
                 image_hash = digest(path)
-                if image_hash in seen_hashes:
-                    skipped += 1
-                    continue
-                seen_hashes.add(image_hash)
                 if path.suffix.lower() == ".pdf":
                     pages = read_pages(path)
                     work = [(page_digest(image_hash, page.number), f"{path.name}#第{page.number}页",
@@ -108,9 +129,6 @@ def process(root: Path) -> int:
             form_names: dict[str, str] = {}
             file_pending: list[tuple[str, str, list[dict]]] = []
             for identity, source_name, image, mime in work:
-                if processed(db, identity):
-                    skipped += 1
-                    continue
                 try:
                     if image is not None and is_blank_scan(image):
                         file_identities.append(identity)
@@ -181,16 +199,22 @@ def process(root: Path) -> int:
                             if source_name == form_sources[key]:
                                 rows.extend(missing)
                                 break
+            for identity, _, rows in file_pending:
+                for row in rows:
+                    row["_source_identity"] = identity
             if not file_failed or path.suffix.lower() != ".pdf":
                 pending.extend(file_pending)
             if not file_failed:
                 file_work.append((path, image_hash, file_identities))
         if pending:
             try:
+                detailed_review, detailed_exceptions = detailed_log_paths(output)
+                archive_legacy_reports(output)
                 audit = apply_results(master, [row for _, _, rows in pending for row in rows],
-                                      output / "本次OCR核对清单.csv")
-                write_audit(output / "本次OCR异常清单.csv",
-                            [row for row in audit if row["_exception"]] + failures)
+                                      detailed_review)
+                exception_rows = [row for row in audit if row["_exception"]] + failures
+                write_audit(detailed_exceptions, exception_rows)
+                write_operator_report(output / "本次OCR核对清单.xlsx", audit + failures)
             except (OSError, ValueError, KeyError, PermissionError) as exc:
                 print(f"总表或清单写入失败：{exc}", file=sys.stderr)
                 failed += len(pending)
@@ -200,8 +224,11 @@ def process(root: Path) -> int:
                     mark_processed(db, identity, source_name)
                 ok = len(pending)
         elif failures:
-            write_audit(output / "本次OCR核对清单.csv", [])
-            write_audit(output / "本次OCR异常清单.csv", failures)
+            detailed_review, detailed_exceptions = detailed_log_paths(output)
+            archive_legacy_reports(output)
+            write_audit(detailed_review, [])
+            write_audit(detailed_exceptions, failures)
+            write_operator_report(output / "本次OCR核对清单.xlsx", failures)
         for path, image_hash, identities in file_work:
             if all(processed(db, identity) for identity in identities):
                 try:
@@ -210,7 +237,7 @@ def process(root: Path) -> int:
                     save_failure(db, path.name, image_hash, f"归档失败：{exc}")
                     print(f"归档失败：{path.name}: {exc}", file=sys.stderr)
                     failed += 1
-    print(f"完成：成功 {ok} 页/图，跳过 {skipped} 页/图，失败 {failed} 页/图；核对 {len(audit)} 行")
+    print(f"完成：本轮处理 {ok} 页/图，失败 {failed} 页/图；核对 {len(audit)} 行")
     return 1 if failed else 0
 
 
