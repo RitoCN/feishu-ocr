@@ -62,11 +62,11 @@ def rows(*items, form="2026-DM-0001", count=None, source="photo.jpg"):
 class NewPipelineTests(unittest.TestCase):
     def test_dual_parse_and_single_uncertain_item(self):
         row = rows(sample(bacteria="1.2×10²", fungi="模糊", fungal_uncertain=True))[0]
-        self.assertEqual(row["bacterial_value"], "1.2×10^2")
+        self.assertEqual(row["bacterial_value"], "1.2×10²")
         self.assertEqual(row["fungal_value"], "")
         self.assertIn("字迹不清", row["fungal_issue"])
         self.assertEqual(normalize_result("＜10"), ("<10", ""))
-        self.assertEqual(normalize_result("1.2e3"), ("1.2×10^3", ""))
+        self.assertEqual(normalize_result("1.2e3"), ("1.2×10³", ""))
         self.assertTrue(normalize_result("not a result")[1])
         uncertain = rows({"sequence": 1, "sample_name": "总表样品",
                           "bacterial_count_raw": "12", "fungal_count_raw": "20"})[0]
@@ -83,7 +83,7 @@ class NewPipelineTests(unittest.TestCase):
         with patch("ocr_lab.review.result_strip", return_value=b"crop"), \
              patch("ocr_lab.review.recognize_bytes", return_value=response):
             review_page(b"image", [original])
-        self.assertEqual(original["bacterial_value"], "3.5×10^3")
+        self.assertEqual(original["bacterial_value"], "3.5×10³")
         self.assertEqual(original["bacterial_page_raw"], "35×10^3")
         self.assertEqual(original["bacterial_review_raw"], "3.5×10^3")
         self.assertIn("需人工确认", original["review_issue"])
@@ -152,7 +152,7 @@ class NewPipelineTests(unittest.TestCase):
             self.assertTrue(apply_results(path, [missing])[0]["_exception"])
             self.assertEqual(path.read_bytes(), original)
 
-    def test_repeated_source_preserves_manual_change(self):
+    def test_repeated_source_reprocesses_and_updates_master(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             path = make_master(root)
@@ -173,10 +173,10 @@ class NewPipelineTests(unittest.TestCase):
                 book.close()
                 shutil.copy2(archived, source)
                 self.assertEqual(process(root), 0)
-                self.assertEqual(model.call_count, 1)
+                self.assertEqual(model.call_count, 2)
             book = load_workbook(path)
             self.assertEqual((book[SHEET_NAME]["D2"].value, book[SHEET_NAME]["E2"].value),
-                             (777, 30))
+                             (20, 30))
             book.close()
             with connect(root / "输出数据" / "ocr_runs.sqlite3") as db:
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM processed_pages").fetchone()[0], 1)

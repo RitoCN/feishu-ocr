@@ -246,17 +246,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=ROOT, help="项目根目录")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("run", help="识别新图片并更新业务总表")
-    commands.add_parser("gui", help="打开桌面 OCR 工具")
     commands.add_parser("test-init", help="备份现有数据、清空总表结果并建立测试基线")
     commands.add_parser("test-reset", help="保存上一轮测试并重建干净测试目录")
     commands.add_parser("test-run", help="仅在独立测试目录识别图片")
     args = parser.parse_args(argv)
     root = args.root.resolve()
     try:
-        if args.command == "gui":
-            from .gui import launch
-
-            return launch(root)
         if args.command == "test-init":
             counts = initialize_test(root)
             print("测试基线已建立；总表清空：" + "，".join(f"{name} {count} 格" for name, count in counts.items()))

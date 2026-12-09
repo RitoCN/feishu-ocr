@@ -54,11 +54,15 @@ class PdfContinuationTests(unittest.TestCase):
                  patch("ocr_lab.cli.recognize_bytes", side_effect=answers) as model:
                 self.assertEqual(process(root), 0)
                 self.assertEqual(model.call_count, 4)
-            with (output / "本次OCR核对清单.csv").open(encoding="utf-8-sig") as stream:
+            with next((output / "日志").glob("核对详情_*.csv")).open(encoding="utf-8-sig") as stream:
                 audit = list(csv.DictReader(stream))
             self.assertEqual(len(audit), 5)
             self.assertTrue(all(row["总表行号"] for row in audit))
             self.assertFalse(any("遗漏" in row["处理状态"] for row in audit))
+            report = load_workbook(output / "本次OCR核对清单.xlsx")
+            self.assertEqual(report["本次核对"].max_row, 8)
+            self.assertEqual(report["本次核对"]["A4"].value, "2026-DM-0001")
+            report.close()
             book = load_workbook(master, read_only=True)
             self.assertTrue(all(book[SHEET_NAME].cell(i, 4).value == "<10" for i in range(2, 7)))
             book.close()
@@ -90,7 +94,7 @@ class PdfContinuationTests(unittest.TestCase):
                  patch("ocr_lab.cli.recognize_bytes", side_effect=[response("2026-DM-0001", "2", [1]),
                                                                   response("", "", [1])]):
                 self.assertEqual(process(root), 0)
-            with (output / "本次OCR异常清单.csv").open(encoding="utf-8-sig") as stream:
+            with next((output / "日志").glob("异常详情_*.csv")).open(encoding="utf-8-sig") as stream:
                 audit = list(csv.DictReader(stream))
             self.assertTrue(any("序号不连续" in row["处理状态"] for row in audit))
 
