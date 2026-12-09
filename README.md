@@ -6,7 +6,11 @@
 
 需要 Python 3.11 或更新版本。安装 requirements.txt，设置 DASHSCOPE_API_KEY 后运行 python run.py run。把 JPG、JPEG、PNG 或 PDF 放在 待识别图片/。可用 DASHSCOPE_MODEL 和 DASHSCOPE_BASE_URL 覆盖模型与接口。
 
-识别时，扫描件会发送到当前配置的 OCR 模型接口。开始识别前请关闭 Excel 中已打开的业务总表，并自行保留备份副本。
+## 桌面界面
+
+Windows 用户首次使用时，双击 `首次使用-安装环境.bat` 安装项目依赖并打开工具；之后双击 `打开OCR工具.bat` 即可启动。也可以在项目目录运行 `python run.py gui`。界面可以选择扫描图片或 PDF、输入本次使用的 API Key、查看识别进度，并打开彩色核对清单。启动失败时，窗口会保留错误信息，详细记录保存在项目目录的 `ocr_startup.log` 或 `ocr_install.log`。
+
+首次使用前，需要安装 Python 3.11 或更新版本及 `requirements.txt` 中的依赖，并配置可用的 OCR 服务 API Key。API Key 在界面关闭后不会保存在项目文件中；也可继续使用系统环境变量 `DASHSCOPE_API_KEY`。识别时，扫描件会发送到当前配置的 OCR 模型接口。开始识别前请关闭 Excel 中已打开的业务总表，并自行保留备份副本。
 
 ## 处理规则
 
