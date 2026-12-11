@@ -12,3 +12,4 @@ __pycache__/
 .test-state-stage-*/
 ocr_startup.log
 ocr_install.log
+.ocr-work.lock

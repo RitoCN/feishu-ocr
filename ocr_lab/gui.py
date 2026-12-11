@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 import tkinter as tk
@@ -15,6 +16,9 @@ import tkinter as tk
 from .master import MASTER_NAME
 from .model import DEFAULT_MODEL
 from .cli import INPUT_TYPES
+from .sync import complete_login, last_sync, login, login_status
+from .publish import REVIEW_URL
+from .worklock import workspace_lock
 
 
 class OCRWindow:
@@ -26,13 +30,18 @@ class OCRWindow:
         self.master_path = self.output / MASTER_NAME
         self.log_queue: queue.Queue[tuple[str, object]] = queue.Queue()
         self.running = False
+        self.current_task = ""
+        self.published_this_run = False
         self.api_key = tk.StringVar()
         self.status = tk.StringVar(value="准备就绪")
+        self.feishu_status = tk.StringVar(value="正在检查飞书登录状态…")
+        self.sync_time = tk.StringVar(value="最近成功同步：" + last_sync(self.project_root))
 
         self.inbox.mkdir(exist_ok=True)
         self._build()
         self.api_key.trace_add("write", lambda *_: self._sync_run_button())
         self.refresh_files()
+        threading.Thread(target=self._check_login, daemon=True).start()
         self.root.after(120, self._drain_log_queue)
         self.root.protocol("WM_DELETE_WINDOW", self._close)
 
@@ -134,15 +143,22 @@ class OCRWindow:
         ttk.Label(right, text="写入范围", style="Section.TLabel").pack(anchor="w")
         ttk.Label(
             right,
-            text="只更新总表中已有样品对应的“细菌总数”“真菌总数”和“复核状态”。无法确认或无法匹配的项目会在合并核对清单中以颜色提示。",
+            text="每批识别前从飞书更新整张“√ 菌落总数”表，再按单号和样品序号匹配。",
             style="Hint.TLabel",
             wraplength=290,
             justify="left",
         ).pack(anchor="w", pady=(6, 12))
 
+        ttk.Label(right, textvariable=self.feishu_status, style="Hint.TLabel", wraplength=290).pack(anchor="w")
+        ttk.Label(right, textvariable=self.sync_time, style="Hint.TLabel", wraplength=290).pack(anchor="w", pady=(3, 7))
+        self.login_button = ttk.Button(right, text="登录飞书", command=self.start_login)
+        self.login_button.pack(fill="x", pady=(0, 5))
+        self.sync_button = ttk.Button(right, text="更新总表", command=self.start_sync)
+        self.sync_button.pack(fill="x", pady=(0, 9))
+
         self.run_button = ttk.Button(
             right,
-            text="开始识别并更新总表",
+            text="开始识别并回传飞书",
             style="Primary.TButton",
             command=self.start_processing,
         )
@@ -213,8 +229,10 @@ class OCRWindow:
         ready = bool(files and key_available and self.master_path.is_file() and not self.running)
         self.run_button.configure(state="normal" if ready else "disabled")
         self.add_button.configure(state="disabled" if self.running else "normal")
+        self.login_button.configure(state="disabled" if self.running else "normal")
+        self.sync_button.configure(state="disabled" if self.running or not self.master_path.is_file() else "normal")
         if self.running:
-            self.status.set("正在识别，请稍候…")
+            self.status.set({"login": "正在登录飞书…", "sync": "正在更新总表…", "run": "正在更新总表并识别…"}.get(self.current_task, "正在处理…"))
         elif files and not self.master_path.is_file():
             self.status.set(f"找不到业务总表：{self.master_path}")
         elif files and not key_available:
@@ -299,10 +317,13 @@ class OCRWindow:
 
         details = (
             f"本次将处理待处理列表中的 {len(files)} 个文件。\n\n"
-            "图片和 PDF 页面会发送到配置的 OCR 模型接口进行识别。成功后，程序会按单号和样品序号匹配现有总表，"
-            "只更新细菌总数、真菌总数和复核状态。无法确认或无法匹配的项目会保留原值，并在合并核对清单中标色提示。\n\n"
+            "程序会先从飞书刷新整张总表，以本次导出为准更新本地记录和结果，并清空复核状态。"
+            "刷新成功后即生效；即使随后识别失败，也不会恢复旧的本地结果。\n\n"
+            "图片和 PDF 页面会发送到配置的 OCR 模型接口进行识别。程序会按单号和样品序号匹配更新后的总表，"
+            "将识别结果写入本地细菌总数、真菌总数和复核状态。绿色和黄色结果会回传到飞书的两个 OCR 字段；"
+            "红色结果不回传。完成后会打开飞书页面供检查。\n\n"
             "以前处理过的图片再次加入也会重新识别，可能覆盖总表中之后的手工修改。\n\n"
-            "建议先关闭 Excel 中已打开的总表，并保留一份备份副本。\n\n"
+            "请先关闭 Excel 中已打开的总表。\n\n"
             "是否继续？"
         )
         if not messagebox.askyesno("确认开始识别", details, icon="question", parent=self.root):
@@ -316,12 +337,47 @@ class OCRWindow:
         command = [sys.executable, "-u", str(self.project_root / "run.py"),
                    "--root", str(self.project_root), "run"]
         self.running = True
+        self.current_task = "run"
+        self.published_this_run = False
         self._sync_run_button()
         self._append_log("开始处理…")
         self._append_log(f"待处理文件：{len(files)} 个；模型：{environment.get('DASHSCOPE_MODEL', DEFAULT_MODEL)}")
-        threading.Thread(target=self._run_process, args=(command, environment), daemon=True).start()
+        threading.Thread(target=self._run_process, args=(command, environment, "run"), daemon=True).start()
 
-    def _run_process(self, command: list[str], environment: dict[str, str]) -> None:
+    def _check_login(self) -> None:
+        self.log_queue.put(("login_status", login_status()))
+
+    def start_login(self) -> None:
+        if self.running:
+            return
+        self.running = True
+        self.current_task = "login"
+        self._sync_run_button()
+        threading.Thread(target=self._login_worker, daemon=True).start()
+
+    def _login_worker(self) -> None:
+        try:
+            with workspace_lock(self.project_root):
+                url, code = login()
+                self.log_queue.put(("login_url", url))
+                complete_login(code)
+                self.log_queue.put(("login_done", login_status()))
+        except Exception as exc:
+            self.log_queue.put(("task_error", str(exc)))
+
+    def start_sync(self) -> None:
+        if self.running or not self.master_path.is_file():
+            return
+        self.running = True
+        self.current_task = "sync"
+        self._sync_run_button()
+        environment = os.environ.copy()
+        environment["PYTHONUTF8"] = "1"
+        command = [sys.executable, "-u", str(self.project_root / "run.py"),
+                   "--root", str(self.project_root), "sync-master"]
+        threading.Thread(target=self._run_process, args=(command, environment, "sync"), daemon=True).start()
+
+    def _run_process(self, command: list[str], environment: dict[str, str], task: str) -> None:
         try:
             creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
             process = subprocess.Popen(
@@ -340,7 +396,7 @@ class OCRWindow:
             for line in process.stdout:
                 self.log_queue.put(("line", line.rstrip("\r\n")))
             code = process.wait()
-            self.log_queue.put(("done", code))
+            self.log_queue.put(("done", (task, code)))
         except Exception as exc:
             self.log_queue.put(("launch_error", str(exc)))
 
@@ -350,15 +406,60 @@ class OCRWindow:
                 kind, value = self.log_queue.get_nowait()
                 if kind == "line":
                     self._append_log(str(value))
+                    if str(value).startswith("总表同步："):
+                        self.status.set(str(value).split("；")[0])
+                    elif str(value).startswith("OCR："):
+                        self.status.set(str(value))
+                    elif str(value).startswith("飞书回传："):
+                        self.status.set(str(value).split("；")[0])
+                        if str(value).startswith("飞书回传：已更新 "):
+                            self.published_this_run = True
                 elif kind == "done":
+                    task, code = value
                     self.running = False
+                    self.current_task = ""
                     self.refresh_files()
-                    if value == 0:
+                    self.sync_time.set("最近成功同步：" + last_sync(self.project_root))
+                    threading.Thread(target=self._check_login, daemon=True).start()
+                    if task == "run" and self.published_this_run:
+                        try:
+                            opened = webbrowser.open(REVIEW_URL)
+                        except OSError:
+                            opened = False
+                        if not opened:
+                            messagebox.showinfo("检查飞书结果", REVIEW_URL, parent=self.root)
+                    if code == 0 and task == "sync":
+                        self.status.set("总表更新完成。")
+                    elif code == 0:
                         self.status.set("处理完成。请查看核对清单中的颜色标记：绿色正常、黄色待核对、红色异常。")
                         self._append_log("处理完成。详细记录已保存到输出数据/日志。")
                     else:
-                        self.status.set("处理结束，存在失败项。请查看本次核对清单中的红色行和处理记录。")
-                        self._append_log(f"处理结束，程序返回代码：{value}")
+                        self.status.set("部分结果已回传飞书，仍有处理失败项；请查看处理记录。" if self.published_this_run
+                                        else "任务失败。请查看处理记录；待处理图片已保留。")
+                        self._append_log(f"任务失败，程序返回代码：{code}")
+                elif kind == "login_status":
+                    self.feishu_status.set(str(value))
+                elif kind == "login_url":
+                    try:
+                        opened = webbrowser.open(str(value))
+                    except OSError:
+                        opened = False
+                    if not opened:
+                        messagebox.showinfo("飞书授权地址", str(value), parent=self.root)
+                    self._append_log("请在浏览器中完成飞书授权。")
+                    self.status.set("等待浏览器中的飞书授权…")
+                elif kind == "login_done":
+                    self.running = False
+                    self.current_task = ""
+                    self.feishu_status.set(str(value))
+                    self._sync_run_button()
+                    self.status.set("飞书登录完成。")
+                elif kind == "task_error":
+                    self.running = False
+                    self.current_task = ""
+                    self._sync_run_button()
+                    self.status.set("飞书登录失败。")
+                    self._append_log("飞书登录失败：" + str(value))
                 elif kind == "launch_error":
                     self.running = False
                     self.refresh_files()

@@ -17,6 +17,9 @@ from .pdf import read_pages
 from .review import is_blank_scan, needs_review, review_page
 from .store import connect, mark_processed, processed, save_failure
 from .testing import initialize_test, reset_test, test_current
+from .sync import SyncError, sync_master
+from .publish import PublishError, publish_results
+from .worklock import workspace_lock
 
 ROOT = Path(__file__).resolve().parent.parent
 INPUT_TYPES = {".jpg", ".jpeg", ".png", ".pdf"}
@@ -79,7 +82,8 @@ def archive_legacy_reports(output: Path) -> None:
             print(f"无法归档旧版清单 {path.name}: {exc}", file=sys.stderr)
 
 
-def process(root: Path) -> int:
+def process(root: Path, publish: bool = False) -> int:
+    print("OCR：开始识别待处理文件", flush=True)
     incoming = root / "待识别图片"
     archive = root / "已识别图片"
     output = root / "输出数据"
@@ -220,9 +224,17 @@ def process(root: Path) -> int:
                 failed += len(pending)
                 file_work.clear()
             else:
-                for identity, source_name, _ in pending:
-                    mark_processed(db, identity, source_name)
-                ok = len(pending)
+                try:
+                    if publish:
+                        publish_results(audit, root)
+                except (PublishError, SyncError, OSError, ValueError) as exc:
+                    print(f"飞书回传失败：{exc}；待处理图片已保留，可重试", file=sys.stderr)
+                    failed += len(pending)
+                    file_work.clear()
+                else:
+                    for identity, source_name, _ in pending:
+                        mark_processed(db, identity, source_name)
+                    ok = len(pending)
         elif failures:
             detailed_review, detailed_exceptions = detailed_log_paths(output)
             archive_legacy_reports(output)
@@ -246,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=ROOT, help="项目根目录")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("run", help="识别新图片并更新业务总表")
+    commands.add_parser("sync-master", help="从飞书更新本地业务总表")
     commands.add_parser("gui", help="打开桌面 OCR 工具")
     commands.add_parser("test-init", help="备份现有数据、清空总表结果并建立测试基线")
     commands.add_parser("test-reset", help="保存上一轮测试并重建干净测试目录")
@@ -269,9 +282,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"上一轮快照：{root / '.test-state' / 'previous'}")
             return 0
         if args.command == "test-run":
-            return process(test_current(root))
-        return process(root)
-    except (OSError, ValueError, RuntimeError) as exc:
+            with workspace_lock(test_current(root)):
+                return process(test_current(root))
+        with workspace_lock(root):
+            sync_master(root)
+            return 0 if args.command == "sync-master" else process(root, publish=True)
+    except (OSError, ValueError, RuntimeError, SyncError) as exc:
         print(f"操作失败：{exc}", file=sys.stderr)
         return 2
 

@@ -119,6 +119,8 @@ class NewPipelineTests(unittest.TestCase):
                               audit[0]["新真菌总数"]), (9, 35, "<10"))
             self.assertIn("名称不一致", audit[0]["处理状态"])
             self.assertTrue(audit[0]["_exception"])
+            self.assertEqual(audit[0]["_severity"], "review")
+            self.assertEqual(audit[0]["_upload_fields"], {"细菌总数-ocr": "35"})
             with ZipFile(path) as archive:
                 after = {name: archive.read(name) for name in archive.namelist()}
             self.assertEqual(before.keys(), after.keys())
@@ -164,7 +166,8 @@ class NewPipelineTests(unittest.TestCase):
             response = json.dumps({"header": {"form_number": "2026-DM-0001", "sample_count": "1"},
                                    "samples": [sample()]}, ensure_ascii=False)
             with patch.dict(os.environ, {"DASHSCOPE_API_KEY": "test"}), \
-                 patch("ocr_lab.cli.recognize", return_value=response) as model:
+                 patch("ocr_lab.cli.recognize", return_value=response) as model, \
+                 patch("ocr_lab.cli.publish_results") as remote:
                 self.assertEqual(process(root), 0)
                 archived = next((root / "已识别图片").glob("*.jpg"))
                 book = load_workbook(path)
@@ -174,6 +177,7 @@ class NewPipelineTests(unittest.TestCase):
                 shutil.copy2(archived, source)
                 self.assertEqual(process(root), 0)
                 self.assertEqual(model.call_count, 2)
+                remote.assert_not_called()
             book = load_workbook(path)
             self.assertEqual((book[SHEET_NAME]["D2"].value, book[SHEET_NAME]["E2"].value),
                              (20, 30))
@@ -202,6 +206,30 @@ class NewPipelineTests(unittest.TestCase):
             write_audit(audit, [{"来源图片": "=formula", "处理状态": "无匹配"}])
             with audit.open(encoding="utf-8-sig", newline="") as stream:
                 self.assertEqual(next(csv.DictReader(stream))["来源图片"], "'=formula")
+
+    def test_publish_failure_keeps_image_for_retry(self):
+        from ocr_lab.publish import PublishError
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = make_master(root)
+            (root / "模型提示词.md").write_text("JSON", encoding="utf-8")
+            incoming = root / "待识别图片"
+            incoming.mkdir()
+            source = incoming / "source.jpg"
+            source.write_bytes(b"fake image")
+            response = json.dumps({"header": {"form_number": "2026-DM-0001", "sample_count": "1"},
+                                   "samples": [sample()]}, ensure_ascii=False)
+            with patch.dict(os.environ, {"DASHSCOPE_API_KEY": "test"}), \
+                 patch("ocr_lab.cli.recognize", return_value=response), \
+                 patch("ocr_lab.cli.publish_results", side_effect=PublishError("offline")):
+                self.assertEqual(process(root, publish=True), 1)
+            self.assertTrue(source.exists())
+            workbook = load_workbook(path, read_only=True)
+            self.assertEqual(workbook.active["D2"].value, 20)
+            workbook.close()
+            with connect(root / "输出数据" / "ocr_runs.sqlite3") as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM processed_pages").fetchone()[0], 0)
 
 
 if __name__ == "__main__":

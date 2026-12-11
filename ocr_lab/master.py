@@ -411,6 +411,7 @@ def apply_results(master_path: Path, source_rows: list[dict[str, Any]],
             reasons.append(source["match_issue"])
         if source.get("review_issue"):
             reasons.append(source["review_issue"])
+        upload_fields: dict[str, str] = {}
         for kind, label, cell in (("bacterial", "细菌", bacteria), ("fungal", "真菌", fungi)):
             value = source[f"{kind}_value"]
             issue = source[f"{kind}_issue"]
@@ -418,9 +419,13 @@ def apply_results(master_path: Path, source_rows: list[dict[str, Any]],
                 reasons.append(f"{label}{issue}，保留原值")
             elif _same_result(cell.value, value):
                 reasons.append(f"{label}结果一致")
+                if value:
+                    upload_fields[f"{label}总数-ocr"] = str(value)
             else:
                 reasons.append(f"{label}已更新(原值:{cell.value if cell.value is not None else '空'}→{value})")
                 changes[rowno][cell.column] = _result_value(value)
+                if value:
+                    upload_fields[f"{label}总数-ocr"] = str(value)
         status = "；".join(reasons)
         status_cell = sheet.cell(rowno, cols["复核状态"])
         if status_cell.value != status:
@@ -432,7 +437,8 @@ def apply_results(master_path: Path, source_rows: list[dict[str, Any]],
                       "新真菌总数": changes.get(rowno, {}).get(fungi.column, fungi.value),
                       "处理状态": status,
                       "_exception": is_exception,
-                      "_severity": "review" if is_exception else "normal"})
+                      "_severity": "review" if is_exception else "normal",
+                      "_upload_fields": upload_fields})
         audit.append(entry)
     workbook.close()
     if audit_path is not None:
