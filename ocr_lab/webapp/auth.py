@@ -48,8 +48,6 @@ def current_user(authorization: str | None = Header(default=None), *, config: Se
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="请先登录飞书")
     user = decode_token(authorization[7:], config.signing_secret)
-    if not hmac.compare_digest(user["sub"], config.pilot_open_id):
-        raise HTTPException(status_code=403, detail="当前飞书用户没有试用权限")
     return user
 
 
@@ -95,10 +93,8 @@ def create_auth_router(config: Settings, db_path: Path) -> APIRouter:
         except FeishuApiError:
             return HTMLResponse("<p>无法验证飞书授权，请检查应用配置后重试。</p>", status_code=502)
         open_id = str(identity.get("open_id") or "")
-        if open_id and not config.pilot_open_id:
-            return _pilot_setup_page(open_id)
-        if not open_id or not hmac.compare_digest(open_id, config.pilot_open_id):
-            return HTMLResponse("<p>当前飞书账号未获试用授权，请联系项目管理员。</p>", status_code=403)
+        if not open_id:
+            return HTMLResponse("<p>无法获取飞书账号身份，请关闭此窗口并重新登录。</p>", status_code=502)
         if len(config.signing_secret) < 32:
             return HTMLResponse("<p>服务端会话密钥尚未配置，请联系项目管理员。</p>", status_code=503)
         token = issue_token(open_id, str(identity.get("name") or ""), config.signing_secret)
@@ -121,15 +117,3 @@ def auth_dependency(config: Settings):
     def dependency(authorization: str | None = Header(default=None)) -> dict:
         return current_user(authorization, config=config)
     return dependency
-
-
-def _pilot_setup_page(open_id: str) -> HTMLResponse:
-    safe_open_id = escape(open_id)
-    html = ("<!doctype html><meta charset=utf-8><title>完成 OCR 试用配置</title>"
-            "<main style='font:16px system-ui;max-width:640px;margin:48px auto;padding:0 20px'>"
-            "<h2>飞书身份已确认</h2><p>将下面的 Open ID 复制到项目根目录 `.env` 的 "
-            "<code>PILOT_OPEN_ID</code>，保存后重启服务，再重新登录即可开始使用。</p>"
-            f"<p><code id='open-id' style='font-size:20px'>{safe_open_id}</code> "
-            "<button onclick=\"navigator.clipboard.writeText(document.getElementById('open-id').innerText)\">复制</button></p>"
-            "<p>本次只用于显示账号 ID，没有创建登录会话或访问多维表格。</p></main>")
-    return HTMLResponse(html)

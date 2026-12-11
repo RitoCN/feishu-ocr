@@ -207,7 +207,7 @@ export default function App() {
         <span>{tableError || (tableId ? (targetTable ? '已连接目标多维表格' : '请在目标多维表格中使用插件') : '正在连接多维表格…')}</span>
       </section>
 
-      {!token && <section className="notice muted"><ShieldCheck size={17} /><span>试用版仅开放给指定飞书账号。登录后可上传并查看最近批次。</span></section>}
+      {!token && <section className="notice muted"><ShieldCheck size={17} /><span>可登录范围由飞书应用的可用范围控制。登录后可上传并查看本人最近批次。</span></section>}
       {health && !health.configured && <section className="notice warning"><AlertTriangle size={17} /><span>服务端尚未完成配置：{health.missing_config.join('、')}</span></section>}
       {error && <section className="notice error"><AlertTriangle size={17} /><span>{error}</span><button aria-label="关闭" onClick={() => setError('')}><X size={15} /></button></section>}
 

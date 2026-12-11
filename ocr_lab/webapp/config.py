@@ -19,7 +19,6 @@ load_dotenv(PROJECT_ROOT / ".env")
 class Settings:
     app_id: str
     app_secret: str
-    pilot_open_id: str
     public_base_url: str
     base_token: str
     table_id: str
@@ -33,7 +32,6 @@ def settings() -> Settings:
     return Settings(
         app_id=os.environ.get("FEISHU_APP_ID", "").strip(),
         app_secret=os.environ.get("FEISHU_APP_SECRET", "").strip(),
-        pilot_open_id=os.environ.get("PILOT_OPEN_ID", "").strip(),
         public_base_url=os.environ.get("PUBLIC_BASE_URL", "http://127.0.0.1:8000").strip().rstrip("/"),
         base_token=os.environ.get("LARK_BASE_TOKEN", BASE_TOKEN).strip(),
         table_id=os.environ.get("LARK_TABLE_ID", TABLE_ID).strip(),
@@ -48,7 +46,6 @@ def validate_runtime_config(config: Settings) -> None:
     required = {
         "FEISHU_APP_ID": config.app_id,
         "FEISHU_APP_SECRET": config.app_secret,
-        "PILOT_OPEN_ID": config.pilot_open_id,
         "DASHSCOPE_API_KEY": os.environ.get("DASHSCOPE_API_KEY", "").strip(),
         "SESSION_SIGNING_SECRET": config.signing_secret,
     }

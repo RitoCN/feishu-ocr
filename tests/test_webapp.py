@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
-from ocr_lab.webapp.auth import _pilot_setup_page, current_user, decode_token, issue_token
+from ocr_lab.webapp.auth import current_user, decode_token, issue_token
 from ocr_lab.webapp.config import Settings
 from ocr_lab.webapp.database import initialize
 from ocr_lab.webapp.feishu import FeishuApi
@@ -91,7 +91,7 @@ class _WriteApi:
 
 def _settings() -> Settings:
     return Settings(
-        app_id="cli_test", app_secret="secret", pilot_open_id="ou_pilot",
+        app_id="cli_test", app_secret="secret",
         public_base_url="https://example.test", base_token="base", table_id="table",
         api_host="https://open.feishu.cn", signing_secret="s" * 40,
         data_dir=Path(".data"), prompt_path=Path("模型提示词.md"),
@@ -99,22 +99,12 @@ def _settings() -> Settings:
 
 
 class WebAuthTests(unittest.TestCase):
-    def test_first_login_page_shows_escaped_open_id_without_session_token(self) -> None:
-        page = _pilot_setup_page("ou_<pilot>")
-
-        self.assertEqual(page.status_code, 200)
-        self.assertIn("ou_&lt;pilot&gt;", page.body.decode("utf-8"))
-        self.assertIn("PILOT_OPEN_ID", page.body.decode("utf-8"))
-        self.assertNotIn("postMessage", page.body.decode("utf-8"))
-
     def test_signed_session_rejects_tampering(self) -> None:
         token = issue_token("ou_pilot", "Pilot", "s" * 40)
         self.assertEqual(decode_token(token, "s" * 40)["sub"], "ou_pilot")
         self.assertEqual(current_user(f"Bearer {token}", config=_settings())["sub"], "ou_pilot")
-        denied = issue_token("ou_other", "Other", "s" * 40)
-        with self.assertRaises(HTTPException) as error:
-            current_user(f"Bearer {denied}", config=_settings())
-        self.assertEqual(error.exception.status_code, 403)
+        other_user = issue_token("ou_other", "Other", "s" * 40)
+        self.assertEqual(current_user(f"Bearer {other_user}", config=_settings())["sub"], "ou_other")
         with self.assertRaises(HTTPException):
             decode_token(token + "x", "s" * 40)
 
