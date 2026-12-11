@@ -42,6 +42,16 @@ class _OAuthSession:
         raise AssertionError(f"Unexpected request: {url}")
 
 
+class _FlatOAuthSession(_OAuthSession):
+    def request(self, method: str, url: str, **kwargs) -> _Response:
+        self.calls.append((method, url, kwargs))
+        if url.endswith("/auth/v3/app_access_token/internal"):
+            return _Response({"code": 0, "msg": "ok", "app_access_token": "app-token", "expire": 7200})
+        if url.endswith("/authen/v1/oidc/access_token"):
+            return _Response({"code": 0, "msg": "ok", "access_token": "user-token", "open_id": "ou_pilot"})
+        raise AssertionError(f"Unexpected request: {url}")
+
+
 class _RecordsSession:
     def __init__(self):
         self.record_pages = 0
@@ -121,6 +131,12 @@ class WebAuthTests(unittest.TestCase):
         self.assertEqual(kwargs["headers"]["Authorization"], "Bearer app-token")
         self.assertEqual(kwargs["json"], {"grant_type": "authorization_code", "code": "one-time-code"})
         self.assertEqual(session.calls[2][2]["headers"]["Authorization"], "Bearer user-token")
+
+    def test_oauth_accepts_flat_authentication_responses(self) -> None:
+        identity = FeishuApi(_settings(), session=_FlatOAuthSession()).exchange_oauth_code("one-time-code")
+
+        self.assertEqual(identity["open_id"], "ou_pilot")
+        self.assertNotIn("data", identity)
 
 
 class WebFeishuApiTests(unittest.TestCase):

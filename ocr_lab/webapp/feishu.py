@@ -39,7 +39,12 @@ class FeishuApi:
             raise FeishuApiError(f"飞书 API 请求失败（代码 {code}）")
         if payload.get("code", 0) != 0:
             raise FeishuApiError(f"飞书 API 请求失败（代码 {payload.get('code')}）")
-        return payload.get("data") or {}
+        data = payload.get("data")
+        if isinstance(data, dict) and data:
+            return data
+        # Authentication endpoints return their fields at the top level,
+        # while most Bitable endpoints wrap them in ``data``.
+        return {key: value for key, value in payload.items() if key not in {"code", "msg"}}
 
     def _raw_request(self, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
         error: Exception | None = None
