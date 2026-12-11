@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
-from ocr_lab.webapp.auth import current_user, decode_token, issue_token
+from ocr_lab.webapp.auth import _pilot_setup_page, current_user, decode_token, issue_token
 from ocr_lab.webapp.config import Settings
 from ocr_lab.webapp.database import initialize
 from ocr_lab.webapp.feishu import FeishuApi
@@ -89,6 +89,14 @@ def _settings() -> Settings:
 
 
 class WebAuthTests(unittest.TestCase):
+    def test_first_login_page_shows_escaped_open_id_without_session_token(self) -> None:
+        page = _pilot_setup_page("ou_<pilot>")
+
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("ou_&lt;pilot&gt;", page.body.decode("utf-8"))
+        self.assertIn("PILOT_OPEN_ID", page.body.decode("utf-8"))
+        self.assertNotIn("postMessage", page.body.decode("utf-8"))
+
     def test_signed_session_rejects_tampering(self) -> None:
         token = issue_token("ou_pilot", "Pilot", "s" * 40)
         self.assertEqual(decode_token(token, "s" * 40)["sub"], "ou_pilot")
