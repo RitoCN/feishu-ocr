@@ -17,6 +17,8 @@ class FeishuApiError(RuntimeError):
 class FeishuApi:
     """Small server-side Bitable client authenticated with the configured app."""
 
+    MATCH_FIELDS = ("单号", "样品序号", "样品名称", "细菌总数", "真菌总数")
+
     def __init__(self, config: Settings, session: requests.Session | None = None):
         self.config = config
         self.session = session or requests.Session()
@@ -156,7 +158,7 @@ class FeishuApi:
             items = data.get("items") or []
             if not isinstance(items, list):
                 raise FeishuApiError("飞书记录分页格式异常")
-            result.extend(items)
+            result.extend(self._normalize_match_fields(item) for item in items)
             if not data.get("has_more"):
                 return result
             page_token = str(data.get("page_token") or "")
@@ -168,7 +170,27 @@ class FeishuApi:
         record = data.get("record") or {}
         if not isinstance(record, dict):
             raise FeishuApiError("飞书记录详情格式异常")
-        return record
+        return self._normalize_match_fields(record)
+
+    @classmethod
+    def _normalize_match_fields(cls, record: dict[str, Any]) -> dict[str, Any]:
+        """Unwrap Bitable cell values for the fields used by OCR matching."""
+        normalized = dict(record)
+        fields = record.get("fields")
+        if not isinstance(fields, dict):
+            return normalized
+        normalized_fields = dict(fields)
+        for name in cls.MATCH_FIELDS:
+            value = normalized_fields.get(name)
+            if isinstance(value, list):
+                if value and all(isinstance(item, dict) and "text" in item for item in value):
+                    normalized_fields[name] = "".join(str(item.get("text") or "") for item in value)
+                elif len(value) == 1:
+                    normalized_fields[name] = value[0]
+                elif not value:
+                    normalized_fields[name] = ""
+        normalized["fields"] = normalized_fields
+        return normalized
 
     def batch_update(self, records: list[dict[str, Any]]) -> None:
         self._api("POST", "/records/batch_update", body={"records": records})

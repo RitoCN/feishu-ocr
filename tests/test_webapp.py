@@ -64,7 +64,12 @@ class _RecordsSession:
         if url.endswith("/tables/table/records"):
             self.record_pages += 1
             if self.record_pages == 1:
-                return _Response({"code": 0, "data": {"items": [{"record_id": "rec1"}],
+                return _Response({"code": 0, "data": {"items": [{"record_id": "rec1", "fields": {
+                    "单号": [{"text": "2026-DM-3238", "type": "text"}],
+                    "样品序号": [6],
+                    "样品名称": [{"text": "1974-10-27", "type": "text"}],
+                    "细菌总数": [{"text": "<10", "type": "text"}],
+                }}],
                                                           "has_more": True, "page_token": "cursor-2"}})
             return _Response({"code": 0, "data": {"items": [{"record_id": "rec2"}], "has_more": False}})
         raise AssertionError(f"Unexpected request: {url}")
@@ -138,6 +143,26 @@ class WebFeishuApiTests(unittest.TestCase):
         self.assertEqual(session.calls[1][2]["params"], {"page_size": 500})
         self.assertEqual(session.calls[2][2]["params"], {"page_size": 500, "page_token": "cursor-2"})
         self.assertEqual(session.calls[1][2]["headers"]["Authorization"], "Bearer tenant-token")
+        self.assertEqual(records[0]["fields"]["单号"], "2026-DM-3238")
+        self.assertEqual(records[0]["fields"]["样品序号"], 6)
+        self.assertEqual(records[0]["fields"]["样品名称"], "1974-10-27")
+        self.assertEqual(records[0]["fields"]["细菌总数"], "<10")
+
+    def test_normalized_feishu_cells_match_ocr_rows(self) -> None:
+        session = _RecordsSession()
+        records = FeishuApi(_settings(), session=session).list_records()
+        source = [{
+            "source_name": "scan.pdf#第1页", "form_number": "2026-DM-3238", "sequence": 6,
+            "sample_name": "1974-10-27", "bacterial_value": "12", "fungal_value": "3",
+        }]
+
+        result = match_results(source, records)[0]
+
+        self.assertEqual(result["_record_id"], "rec1")
+        self.assertEqual(result["单号(总表)"], "2026-DM-3238")
+        self.assertEqual(result["样品序号(总表)"], 6)
+        self.assertEqual(result["_severity"], "normal")
+        self.assertEqual(result["_upload_fields"], {"细菌总数-ocr": "12", "真菌总数-ocr": "3"})
 
 
 class WebWritebackTests(unittest.TestCase):
