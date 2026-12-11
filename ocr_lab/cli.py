@@ -260,6 +260,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("run", help="识别新图片并更新业务总表")
     commands.add_parser("sync-master", help="从飞书更新本地业务总表")
     commands.add_parser("gui", help="打开桌面 OCR 工具")
+    commands.add_parser("web", help="启动多维表格扩展脚本后端 API")
     commands.add_parser("test-init", help="备份现有数据、清空总表结果并建立测试基线")
     commands.add_parser("test-reset", help="保存上一轮测试并重建干净测试目录")
     commands.add_parser("test-run", help="仅在独立测试目录识别图片")
@@ -270,6 +271,12 @@ def main(argv: list[str] | None = None) -> int:
             from .gui import launch
 
             return launch(root)
+        if args.command == "web":
+            import uvicorn
+
+            uvicorn.run("ocr_lab.webapp.app:app", host=os.environ.get("OCR_WEB_HOST", "127.0.0.1"),
+                        port=int(os.environ.get("OCR_WEB_PORT", "8000")), reload=False)
+            return 0
         if args.command == "test-init":
             counts = initialize_test(root)
             print("测试基线已建立；总表清空：" + "，".join(f"{name} {count} 格" for name, count in counts.items()))

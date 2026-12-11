@@ -25,3 +25,15 @@
 ## 离线测试
 
 `python run.py test-init` 建立测试基线，`python run.py test-reset` 重置本轮测试，`python run.py test-run` 在 `.test-state/current` 中执行离线识别。`test-run` 不访问飞书，也不会回传结果。运行 `python -m unittest discover -s tests -v` 检查现有流程、同步和回传逻辑；真实飞书登录、导出与 OCR 需要在已配置的操作员电脑上验证。
+
+## 多维表格侧栏插件（本地试用）
+
+插件采用飞书标准「扩展脚本」方式，前端使用 `@lark-base-open/js-sdk`，后端由本机运行 FastAPI。任务、结果和上传文件保存在 `.data/`；文件保留 14 天，批次记录保留 90 天。当前通过 `PILOT_OPEN_ID` 只允许指定飞书账号登录。后端以飞书自建应用身份读取业务表并回写两个 `-ocr` 文本字段，因此需要给应用开通对应的多维表格字段/记录读取与更新权限，并把目标 Base 授权给该应用。
+
+1. 安装 Node.js 20 或更新版本，并在项目根目录复制 `.env.example` 为 `.env`，填写飞书应用 ID、应用密钥、试用者 Open ID、DashScope API Key 和至少 32 个字符的会话签名密钥。
+2. 在飞书开放平台配置 OAuth 回调地址。先用 HTTPS 隧道指向本机 `127.0.0.1:8000`，把当前隧道的 HTTPS 地址填入 `.env` 的 `PUBLIC_BASE_URL`，并将 `{PUBLIC_BASE_URL}/api/auth/callback` 加入应用的重定向地址。隧道地址变化后要同步更新这两处配置。
+3. 安装依赖并构建前端：`python -m pip install -r requirements.txt`、`npm --prefix web install`、`npm --prefix web run build`。
+4. 启动 `python run.py web`，再启动 HTTPS 隧道。浏览器打开隧道根地址确认侧栏页面可访问。
+5. 在目标多维表格中添加「扩展脚本」，填入隧道根地址并打开。确认显示目标表后，用配置过的试用账号登录并上传少量扫描件验证；测试前确认两个 `-ocr` 字段存在且为文本字段。
+
+可用 `VITE_TARGET_TABLE_ID` 覆盖前端允许提交的表格 ID（在 `web/.env` 中设置）；后端的 Base 和表格 ID 可用 `LARK_BASE_TOKEN`、`LARK_TABLE_ID` 覆盖。`PUBLIC_BASE_URL` 必须与浏览器打开插件时的 HTTPS origin 完全一致，OAuth 回调域名也需在飞书应用配置中允许。开发期间不要把 `.env`、`.data/` 或隧道地址提交到 Git。交接到公司服务器时，需要一并迁移正式域名、飞书应用配置与权限、环境变量及持久化数据目录，并配置 HTTPS 反向代理和进程守护。

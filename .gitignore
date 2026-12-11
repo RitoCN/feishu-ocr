@@ -13,3 +13,7 @@ __pycache__/
 ocr_startup.log
 ocr_install.log
 .ocr-work.lock
+.env
+.data/
+web/node_modules/
+web/dist/
