@@ -10,8 +10,9 @@ __pycache__/
 !.gitkeep
 .test-state/
 .test-state-stage-*/
-ocr_startup.log
-ocr_install.log
+# Runtime logs
+.logs/
+ocr*.log
 .ocr-work.lock
 .env
 .data/

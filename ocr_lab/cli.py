@@ -259,7 +259,6 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("run", help="识别新图片并更新业务总表")
     commands.add_parser("sync-master", help="从飞书更新本地业务总表")
-    commands.add_parser("gui", help="打开桌面 OCR 工具")
     commands.add_parser("web", help="启动多维表格扩展脚本后端 API")
     commands.add_parser("test-init", help="备份现有数据、清空总表结果并建立测试基线")
     commands.add_parser("test-reset", help="保存上一轮测试并重建干净测试目录")
@@ -267,10 +266,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     root = args.root.resolve()
     try:
-        if args.command == "gui":
-            from .gui import launch
-
-            return launch(root)
         if args.command == "web":
             import uvicorn
 

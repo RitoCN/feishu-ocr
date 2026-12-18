@@ -9,7 +9,7 @@
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
-    "@lark-base-open/js-sdk": "^1.0.2",
+    "@lark-base-open/js-sdk": "1.0.2",
     "@vitejs/plugin-react": "^4.4.1",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",

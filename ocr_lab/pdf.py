@@ -17,25 +17,35 @@ class PdfPage:
 
 
 def read_pages(path: Path) -> list[PdfPage]:
-    pages: list[PdfPage] = []
     with fitz.open(path) as document:
         if document.is_encrypted:
             raise ValueError("PDF 已加密，无法读取")
         if not document.page_count:
             raise ValueError("PDF 没有页面")
-        for index, page in enumerate(document):
-            images = page.get_images(full=True)
-            if len(images) == 1:
-                xref = images[0][0]
-                rects = page.get_image_rects(xref)
-                if len(rects) == 1 and rects[0].contains(page.rect):
-                    embedded = document.extract_image(xref)
-                    ext = embedded["ext"].lower()
-                    if ext in ("jpeg", "jpg", "png"):
-                        pages.append(PdfPage(index + 1, embedded["image"],
-                                             "image/png" if ext == "png" else "image/jpeg", "原始扫描图"))
-                        continue
-            # 非单张扫描图的 PDF 必须渲染页面，始终保留整页且不裁剪。
-            pixmap = page.get_pixmap(dpi=200, alpha=False)
-            pages.append(PdfPage(index + 1, pixmap.tobytes("png"), "image/png", "整页渲染"))
-    return pages
+        return [_read_page(document, index) for index in range(document.page_count)]
+
+
+def read_page(path: Path, number: int) -> PdfPage:
+    with fitz.open(path) as document:
+        if document.is_encrypted:
+            raise ValueError("PDF 已加密，无法读取")
+        if number < 1 or number > document.page_count:
+            raise ValueError("PDF 页码超出范围")
+        return _read_page(document, number - 1)
+
+
+def _read_page(document: fitz.Document, index: int) -> PdfPage:
+    page = document[index]
+    images = page.get_images(full=True)
+    if len(images) == 1:
+        xref = images[0][0]
+        rects = page.get_image_rects(xref)
+        if len(rects) == 1 and rects[0].contains(page.rect):
+            embedded = document.extract_image(xref)
+            ext = embedded["ext"].lower()
+            if ext in ("jpeg", "jpg", "png"):
+                return PdfPage(index + 1, embedded["image"],
+                               "image/png" if ext == "png" else "image/jpeg", "原始扫描图")
+    # 非单张扫描图的 PDF 必须渲染页面，始终保留整页且不裁剪。
+    pixmap = page.get_pixmap(dpi=200, alpha=False)
+    return PdfPage(index + 1, pixmap.tobytes("png"), "image/png", "整页渲染")

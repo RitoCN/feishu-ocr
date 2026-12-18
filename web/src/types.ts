@@ -1,5 +1,6 @@
-export type JobStatus = 'queued' | 'processing' | 'completed' | 'partial' | 'failed'
+export type JobStatus = 'queued' | 'processing' | 'review' | 'completed' | 'partial' | 'failed'
 export type Severity = 'normal' | 'review' | 'exception'
+export type Workflow = 'colony' | 'development'
 
 export interface JobFile {
   id: number
@@ -13,6 +14,8 @@ export interface JobFile {
 
 export interface Job {
   id: string
+  workflow: Workflow
+  table_id: string
   status: JobStatus
   created_at: string
   updated_at: string
@@ -28,6 +31,20 @@ export interface Job {
   written_count: number
   queue_position: number
   files?: JobFile[]
+}
+
+export interface WorkflowProps {
+  token: string
+  jobs: Job[]
+  selectedId: string
+  selectedJob: Job | null
+  onRefresh: () => void
+  onSelectJob: (id: string) => void
+  onJobCreated: (id: string) => void
+}
+
+export function isReviewReady(job: Job) {
+  return job.status !== 'queued' && job.status !== 'processing'
 }
 
 export interface AuditResult {

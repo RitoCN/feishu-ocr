@@ -9,14 +9,17 @@ from typing import Any
 from .database import connect, utcnow
 
 
-def create_job(db_path: Path, uploader: str, files: list[dict[str, Any]]) -> dict[str, Any]:
+def create_job(db_path: Path, uploader: str, files: list[dict[str, Any]], *,
+               workflow: str = "colony", base_token: str = "", table_id: str = "") -> dict[str, Any]:
     job_id = uuid.uuid4().hex
     now = utcnow()
     with connect(db_path) as db:
         db.execute("BEGIN IMMEDIATE")
-        inserted = db.execute("""INSERT INTO jobs(id,uploader_open_id,status,created_at,updated_at,progress_total,message)
-                                VALUES(?,?,?,?,?,?,?)""",
-                              (job_id, uploader, "queued", now, now, len(files), "等待处理"))
+        inserted = db.execute("""INSERT INTO jobs(id,uploader_open_id,workflow,base_token,table_id,status,
+                                created_at,updated_at,progress_total,message)
+                                VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                              (job_id, uploader, workflow, base_token, table_id, "queued", now, now,
+                               len(files), "等待处理"))
         queue_order = inserted.lastrowid
         for item in files:
             db.execute("""INSERT INTO job_files(job_id,filename,path,size_bytes,sha256)
@@ -101,14 +104,20 @@ def get_job(db_path: Path, job_id: str) -> dict[str, Any] | None:
         return result
 
 
-def list_jobs(db_path: Path, uploader: str, limit: int = 20) -> list[dict[str, Any]]:
+def list_jobs(db_path: Path, uploader: str, limit: int = 20, *, workflow: str | None = None) -> list[dict[str, Any]]:
+    where = "uploader_open_id=?"
+    params: tuple = (uploader,)
+    if workflow is not None:
+        where += " AND workflow=?"
+        params += (workflow,)
     with connect(db_path) as db:
-        rows = db.execute("SELECT * FROM jobs WHERE uploader_open_id=? ORDER BY created_at DESC,rowid DESC LIMIT ?",
-                          (uploader, limit)).fetchall()
+        rows = db.execute(f"SELECT * FROM jobs WHERE {where} ORDER BY created_at DESC,rowid DESC LIMIT ?",
+                          (*params, limit)).fetchall()
         result = []
         for row in rows:
             item = dict(row)
             item.pop("uploader_open_id", None)
+            item.pop("base_token", None)
             result.append(item)
         return result
 
@@ -133,7 +142,7 @@ def cleanup(db_path: Path, files_dir: Path, *, files_days: int = 14, records_day
     cutoff_records = datetime.now(timezone.utc) - timedelta(days=records_days)
     with connect(db_path) as db:
         stale_files = db.execute("""SELECT f.id,f.path FROM job_files f JOIN jobs j ON j.id=f.job_id
-                                     WHERE j.status IN ('completed','partial','failed') AND j.finished_at<>''
+                                     WHERE j.status IN ('review','completed','partial','failed') AND j.finished_at<>''
                                      AND j.finished_at<?""", (cutoff_files.isoformat(timespec="seconds"),)).fetchall()
         for file in stale_files:
             try:

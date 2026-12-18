@@ -32,6 +32,9 @@ def initialize(path: Path) -> None:
         CREATE TABLE IF NOT EXISTS jobs (
             id TEXT PRIMARY KEY,
             uploader_open_id TEXT NOT NULL,
+            workflow TEXT NOT NULL DEFAULT 'colony',
+            base_token TEXT NOT NULL DEFAULT '',
+            table_id TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
@@ -74,12 +77,47 @@ def initialize(path: Path) -> None:
             state TEXT PRIMARY KEY,
             created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS job_pages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+            file_id INTEGER NOT NULL REFERENCES job_files(id) ON DELETE CASCADE,
+            page_number INTEGER NOT NULL,
+            source_name TEXT NOT NULL,
+            status TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            UNIQUE(file_id, page_number)
+        );
+        CREATE INDEX IF NOT EXISTS job_pages_by_job ON job_pages(job_id, id);
+        CREATE TABLE IF NOT EXISTS job_drafts (
+            id TEXT PRIMARY KEY,
+            job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            page_ids TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            client_token TEXT NOT NULL UNIQUE,
+            status TEXT NOT NULL DEFAULT 'draft',
+            record_id TEXT NOT NULL DEFAULT '',
+            record_url TEXT NOT NULL DEFAULT '',
+            error TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            UNIQUE(job_id, position)
+        );
+        CREATE INDEX IF NOT EXISTS job_drafts_by_job ON job_drafts(job_id, position);
         """)
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
+        for name, definition in (("workflow", "TEXT NOT NULL DEFAULT 'colony'"),
+                                 ("base_token", "TEXT NOT NULL DEFAULT ''"),
+                                 ("table_id", "TEXT NOT NULL DEFAULT ''")):
+            if name not in columns:
+                db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
+        db.execute("CREATE INDEX IF NOT EXISTS jobs_workflow_history ON jobs(uploader_open_id,workflow,created_at DESC)")
         now = utcnow()
         db.execute("UPDATE jobs SET status='failed', finished_at=?, updated_at=?, error=? WHERE status='processing'",
                    (now, now, "服务重启时任务处理中断；请重新上传文件重跑"))
         db.execute("UPDATE job_files SET status='failed', error=? WHERE status='processing'",
                    ("服务重启时任务处理中断",))
+        db.execute("UPDATE job_drafts SET status='retry', error=?, updated_at=? WHERE status='submitting'",
+                   ("服务重启时提交中断，请重试", now))
         db.execute("DELETE FROM oauth_states WHERE created_at < ?",
                    ((datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(timespec="seconds"),))
 

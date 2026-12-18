@@ -120,37 +120,33 @@ def _accepted(audit: list[dict[str, Any]]) -> list[dict[str, Any]]:
             and item.get("_record_id") and item.get("_upload_fields")]
 
 
-def _verify_key_unchanged(api: FeishuApi, initial: list[dict[str, Any]], updates: list[dict[str, Any]]) -> None:
-    current = {str(record.get("record_id") or record.get("id") or ""): record for record in api.list_records()}
-    before = {str(record.get("record_id") or record.get("id") or ""): record for record in initial}
-    for item in updates:
-        record_id = item["_record_id"]
-        old_fields = before[record_id].get("fields") or {}
-        new_record = current.get(record_id)
-        if new_record is None:
-            raise JobProcessingError("飞书记录在 OCR 期间被删除；已停止回写")
-        new_fields = new_record.get("fields") or {}
-        old_key = (normalized_form(old_fields.get("单号")), normalized_sequence(old_fields.get("样品序号")))
-        new_key = (normalized_form(new_fields.get("单号")), normalized_sequence(new_fields.get("样品序号")))
-        if old_key != new_key:
-            raise JobProcessingError("飞书记录匹配键在 OCR 期间发生变化；已停止回写")
-
-
 def _writeback(api: FeishuApi, initial: list[dict[str, Any]], audit: list[dict[str, Any]]) -> int:
     accepted = _accepted(audit)
     if not accepted:
         return 0
-    _verify_key_unchanged(api, initial, accepted)
+    before = {str(record.get("record_id") or record.get("id") or ""): record for record in initial}
     written = 0
     for start in range(0, len(accepted), 50):
         batch = accepted[start:start + 50]
-        payload = [{"record_id": item["_record_id"], "fields": item["_upload_fields"]} for item in batch]
-        api.batch_update(payload)
-        for item in batch:
-            actual = api.get_record(item["_record_id"]).get("fields") or {}
-            if any(actual.get(field) != value for field, value in item["_upload_fields"].items()):
-                raise JobProcessingError("飞书回传后读回校验失败；请检查 OCR 字段后重试", audit, written=written)
-            written += 1
+        try:
+            for item in batch:
+                record_id = item["_record_id"]
+                old_fields = before[record_id].get("fields") or {}
+                current_fields = api.get_record(record_id).get("fields") or {}
+                old_key = (normalized_form(old_fields.get("单号")), normalized_sequence(old_fields.get("样品序号")))
+                current_key = (normalized_form(current_fields.get("单号")),
+                               normalized_sequence(current_fields.get("样品序号")))
+                if old_key != current_key:
+                    raise RuntimeError("飞书记录的单号或样品序号已变更，已停止回写")
+            payload = [{"record_id": item["_record_id"], "fields": item["_upload_fields"]} for item in batch]
+            api.batch_update(payload)
+            for item in batch:
+                actual = api.get_record(item["_record_id"]).get("fields") or {}
+                if any(actual.get(field) != value for field, value in item["_upload_fields"].items()):
+                    raise RuntimeError("飞书回传后读回校验失败，请检查 OCR 字段后重试")
+                written += 1
+        except (RuntimeError, OSError, ValueError) as exc:
+            raise JobProcessingError(str(exc), audit, written=written) from exc
     return written
 
 
@@ -161,6 +157,7 @@ def process_job(db_path: Path, job: dict[str, Any], files: list[dict[str, Any]],
         raise JobProcessingError("OCR 提示词为空")
     progress(0, len(files), "检查飞书表结构")
     api.validate_schema()
+    progress(0, len(files), "读取飞书记录以匹配单号和样品序号")
     base_records = api.list_records()
     all_rows: list[dict[str, Any]] = []
     file_failures: list[dict[str, Any]] = []

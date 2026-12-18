@@ -7,22 +7,48 @@ import shutil
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, Field
 from fastapi.staticfiles import StaticFiles
 
 from .auth import auth_dependency, create_auth_router
 from .config import PROJECT_ROOT, Settings, paths, settings, validate_runtime_config
 from .database import connect, initialize, utcnow
+from .development import (confirm_development_groups, get_development_drafts, list_development_pages,
+                          process_development_job, submit_development_drafts, update_development_draft)
 from .feishu import FeishuApi
 from .jobs import (claim_next_job, cleanup, create_job, finish_job, get_job, list_jobs,
                    list_results, save_job_results, set_job_progress)
 from .processor import JobProcessingError, process_job
+from ..pdf import read_page
 
 
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".pdf"}
+
+
+class ConfirmGroups(BaseModel):
+    groups: list[list[int]]
+
+
+class DraftUpdate(BaseModel):
+    fields: dict[str, Any] = Field(default_factory=dict)
+    operator_id: str | None = None
+    participant_ids: list[str] | None = None
+    unassigned_text: str | None = None
+
+
+class DraftSubmission(BaseModel):
+    draft_ids: list[str]
+
+
+def _job_api(config: Settings, job: dict[str, Any]) -> FeishuApi:
+    base_token, table_id = job["base_token"], job["table_id"]
+    if not base_token or not table_id:
+        base_token, table_id = config.target_for(job["workflow"])
+    return FeishuApi(config, base_token=base_token, table_id=table_id)
 
 
 def _upload_name(filename: str | None) -> str:
@@ -86,9 +112,10 @@ async def _worker_loop(config: Settings, db_path: Path, files_dir: Path) -> None
             set_job_progress(db_path, job_id, done, total, message)
 
         try:
-            validate_runtime_config(config)
-            result = await asyncio.to_thread(process_job, db_path, job, job_files, config,
-                                             FeishuApi(config), progress)
+            validate_runtime_config(config, job.get("workflow") or "colony")
+            api = _job_api(config, job)
+            processor = process_development_job if job.get("workflow") == "development" else process_job
+            result = await asyncio.to_thread(processor, db_path, job, job_files, config, api, progress)
             await asyncio.to_thread(save_job_results, db_path, job_id, result["audit"])
             await asyncio.to_thread(
                 finish_job, db_path, job_id, result["status"], result["message"], error=result["error"],
@@ -142,17 +169,29 @@ def create_app(config: Settings | None = None, *, start_worker: bool = True) -> 
                 "queue_size": queue_size, "active_job_id": active_job["id"] if active_job else None}
 
     @app.get("/api/jobs")
-    def recent_jobs(limit: int = Query(default=20, ge=1, le=20), user: dict = Depends(auth)) -> dict[str, Any]:
-        return {"items": list_jobs(db_path, user["sub"], limit), "limit": limit}
+    def recent_jobs(limit: int = Query(default=20, ge=1, le=20),
+                    workflow: Literal["colony", "development"] | None = None,
+                    user: dict = Depends(auth)) -> dict[str, Any]:
+        return {"items": list_jobs(db_path, user["sub"], limit, workflow=workflow), "limit": limit}
+
+    @app.get("/api/workflows/default")
+    def default_workflow(table_id: str, user: dict = Depends(auth)) -> dict[str, str | None]:
+        table_workflows = (("colony", active.table_id), ("development", active.development_table_id))
+        matches = [workflow for workflow, configured_id in table_workflows if table_id and table_id == configured_id]
+        return {"workflow": matches[0] if len(matches) == 1 else None}
 
     @app.post("/api/jobs", status_code=202)
-    async def submit_job(files: list[UploadFile] = File(...), user: dict = Depends(auth)) -> dict[str, Any]:
-        try:
-            validate_runtime_config(active)
-        except RuntimeError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
+    async def submit_job(files: list[UploadFile] = File(...), workflow: str = Form(default="colony"),
+                         user: dict = Depends(auth)) -> dict[str, Any]:
         if not files:
             raise HTTPException(status_code=400, detail="至少选择一个扫描文件")
+        try:
+            base_token, table_id = active.target_for(workflow)
+            validate_runtime_config(active, workflow)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         job_id = uuid.uuid4().hex
         job_dir = files_dir / job_id
         staged: list[dict[str, Any]] = []
@@ -161,7 +200,8 @@ def create_app(config: Settings | None = None, *, start_worker: bool = True) -> 
                 name = _upload_name(upload.filename)
                 destination = job_dir / f"{position:04d}_{uuid.uuid4().hex}{Path(name).suffix.lower()}"
                 staged.append(await _save_upload(upload, destination, name))
-            result = create_job(db_path, user["sub"], staged)
+            result = create_job(db_path, user["sub"], staged, workflow=workflow,
+                                base_token=base_token, table_id=table_id)
             result["files"] = [{"filename": item["filename"], "size_bytes": item["size_bytes"]} for item in staged]
             return result
         except Exception:
@@ -183,6 +223,7 @@ def create_app(config: Settings | None = None, *, start_worker: bool = True) -> 
     def job_status(job_id: str, user: dict = Depends(auth)) -> dict[str, Any]:
         item = owned_job(job_id, user)
         item.pop("uploader_open_id", None)
+        item.pop("base_token", None)
         item.pop("error", None) if not item.get("error") else None
         return item
 
@@ -193,6 +234,95 @@ def create_app(config: Settings | None = None, *, start_worker: bool = True) -> 
         items, total = list_results(db_path, job_id, cursor, limit)
         next_cursor = cursor + len(items) if cursor + len(items) < total else None
         return {"items": items, "total": total, "next_cursor": next_cursor}
+
+    def development_job(job_id: str, user: dict) -> dict[str, Any]:
+        item = owned_job(job_id, user)
+        if item.get("workflow") != "development":
+            raise HTTPException(status_code=400, detail="该批次不属于开发原始记录 OCR")
+        return item
+
+    @app.get("/api/development/schema")
+    def development_schema(user: dict = Depends(auth)) -> dict[str, Any]:
+        try:
+            base_token, table_id = active.target_for("development")
+            schema = FeishuApi(active, base_token=base_token, table_id=table_id).validate_development_schema()
+            return schema
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.get("/api/development/users")
+    def development_users(user: dict = Depends(auth)) -> dict[str, Any]:
+        try:
+            base_token, table_id = active.target_for("development")
+            users = FeishuApi(active, base_token=base_token, table_id=table_id).list_users()
+            return {"items": users}
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.get("/api/jobs/{job_id}/development/pages")
+    def development_pages(job_id: str, user: dict = Depends(auth)) -> dict[str, Any]:
+        development_job(job_id, user)
+        return {"items": list_development_pages(db_path, job_id)}
+
+    @app.get("/api/jobs/{job_id}/development/pages/{page_id}/image")
+    async def development_page_image(job_id: str, page_id: int, user: dict = Depends(auth)) -> Response:
+        development_job(job_id, user)
+        with connect(db_path) as db:
+            page = db.execute("SELECT file_id,page_number FROM job_pages WHERE id=? AND job_id=?",
+                              (page_id, job_id)).fetchone()
+            file = db.execute("SELECT path,filename FROM job_files WHERE id=? AND job_id=?",
+                              (page["file_id"], job_id)).fetchone() if page else None
+        if page is None or file is None or not file["path"]:
+            raise HTTPException(status_code=404, detail="扫描页已不可用")
+        path = Path(file["path"])
+        try:
+            if path.suffix.lower() == ".pdf":
+                selected = await asyncio.to_thread(read_page, path, page["page_number"])
+                return Response(selected.image, media_type=selected.mime_type,
+                                headers={"Cache-Control": "private, no-store"})
+            extension = path.suffix.lower()
+            mime = "image/png" if extension == ".png" else "image/jpeg"
+            return Response(await asyncio.to_thread(path.read_bytes), media_type=mime,
+                            headers={"Cache-Control": "private, no-store"})
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=404, detail="无法读取扫描页") from exc
+
+    @app.post("/api/jobs/{job_id}/development/groups")
+    def development_groups(job_id: str, body: ConfirmGroups, user: dict = Depends(auth)) -> dict[str, Any]:
+        item = development_job(job_id, user)
+        if item["status"] not in {"review", "completed", "partial", "failed"}:
+            raise HTTPException(status_code=409, detail="OCR 处理完成后才能确认分页")
+        try:
+            return {"items": confirm_development_groups(db_path, job_id, body.groups)}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/jobs/{job_id}/development/drafts")
+    def development_drafts(job_id: str, user: dict = Depends(auth)) -> dict[str, Any]:
+        development_job(job_id, user)
+        return {"items": get_development_drafts(db_path, job_id)}
+
+    @app.put("/api/jobs/{job_id}/development/drafts/{draft_id}")
+    def edit_development_draft(job_id: str, draft_id: str, body: DraftUpdate,
+                               user: dict = Depends(auth)) -> dict[str, Any]:
+        development_job(job_id, user)
+        values = body.model_dump(exclude_unset=True)
+        try:
+            item = update_development_draft(db_path, job_id, draft_id, values)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if item is None:
+            raise HTTPException(status_code=404, detail="找不到该草稿")
+        return item
+
+    @app.post("/api/jobs/{job_id}/development/submit")
+    def submit_development(job_id: str, body: DraftSubmission,
+                           user: dict = Depends(auth)) -> dict[str, Any]:
+        item = development_job(job_id, user)
+        try:
+            return {"items": submit_development_drafts(db_path, item, body.draft_ids, _job_api(active, item))}
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     dist = PROJECT_ROOT / "web" / "dist"
     if dist.is_dir():
@@ -205,7 +335,8 @@ def create_app(config: Settings | None = None, *, start_worker: bool = True) -> 
             candidate = (dist / path).resolve() if path else dist / "index.html"
             if not candidate.is_file() or dist.resolve() not in candidate.resolve().parents:
                 candidate = dist / "index.html"
-            return FileResponse(candidate)
+            headers = {"Cache-Control": "no-cache"} if candidate == dist / "index.html" else None
+            return FileResponse(candidate, headers=headers)
 
     return app
 
