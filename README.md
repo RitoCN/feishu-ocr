@@ -40,7 +40,7 @@
 
 `SESSION_SIGNING_SECRET` 是本机后端签发登录会话时使用的随机密钥，类似服务器专用密码，不是飞书给你的凭据，也不需要记忆或分享。可运行 `python -c "import secrets; print(secrets.token_urlsafe(48))"` 生成后填入 `.env`。它至少需要 32 个字符；丢失时可重新生成，之后所有登录用户重新登录即可。测试前确认两个 `-ocr` 字段存在且为文本字段。
 
-菌落总数的目标 Base 和表格通过后端的 `LARK_BASE_TOKEN` 和 `LARK_TABLE_ID` 配置。每个批次保存上传时解析出的目标。`PUBLIC_BASE_URL` 必须与打开工作台时的 origin 完全一致，OAuth 回调域名也需在飞书应用配置中允许。交接到 Mac mini 或其他服务器时，需要一并迁移飞书应用配置与权限、环境变量及持久化数据目录。当前 Web worker 按单进程运行，多个副本共享 SQLite 数据目录不受支持。上传文件默认单个不超过 50 MiB，每批最多 20 个文件，每个 PDF 最多 100 页，可通过 `OCR_MAX_FILE_BYTES`、`OCR_MAX_FILES_PER_JOB` 和 `OCR_MAX_PDF_PAGES` 调整。
+菌落总数的目标 Base 和表格通过后端的 `LARK_BASE_TOKEN` 和 `LARK_TABLE_ID` 配置。每个批次保存上传时解析出的目标。`PUBLIC_BASE_URL` 必须与打开工作台时的 origin 完全一致，OAuth 回调域名也需在飞书应用配置中允许。交接到其他服务器时，需要一并迁移飞书应用配置与权限、环境变量及持久化数据目录。当前 Web worker 按单进程运行，多个副本共享 SQLite 数据目录不受支持。上传文件默认单个不超过 50 MiB，每批最多 20 个文件，每个 PDF 最多 100 页，可通过 `OCR_MAX_FILE_BYTES`、`OCR_MAX_FILES_PER_JOB` 和 `OCR_MAX_PDF_PAGES` 调整。
 
 ## 开发原始记录 OCR
 
@@ -50,15 +50,4 @@
 
 ## 交接
 
-虚拟环境启动 Web 工作台：
-
-```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-npm ci --prefix web
-npm run build --prefix web
-cp .env.example .env
-.venv/bin/python run.py web
-```
-
-首次启动前填写 `.env` 中的必填项，并确认 `OCR_DATA_DIR` 指向 Mac mini 上需要长期保留的目录。需要开机自动启动时，可使用 macOS `launchd` 或其他进程管理工具运行同一条 `.venv/bin/python run.py web` 命令。升级前停止服务，备份 `OCR_DATA_DIR`，完成依赖安装和前端构建后再启动。
+Windows、macOS 和 Linux 的安装、配置、启动、升级与备份步骤见[部署说明](docs/deployment.md)。交接服务器时，应一并迁移飞书应用配置、环境变量和持久化数据目录。Web 服务按单进程运行。

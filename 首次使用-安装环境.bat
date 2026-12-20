@@ -4,6 +4,7 @@ cd /d "%~dp0"
 if not exist "%~dp0.logs" mkdir "%~dp0.logs"
 set "OCR_LOG=%~dp0.logs\ocr_install.log"
 echo Checking Python and installing OCR dependencies... > "%OCR_LOG%"
+echo This helper installs only the Python backend dependencies.
 py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >> "%OCR_LOG%" 2>&1
 if errorlevel 1 goto no_python
 
@@ -16,6 +17,8 @@ echo Installing OCR dependencies. Please wait...
 if errorlevel 1 goto dependencies_failed
 
 echo Python dependencies installed.
+echo This helper installs only the Python backend dependencies.
+echo Install Node.js 20 or newer, then run npm ci --prefix web and npm run build --prefix web separately.
 echo After configuring .env and building the frontend, run:
 echo   .venv\Scripts\python.exe run.py web
 goto finish
