@@ -48,9 +48,9 @@
 
 目标表需具备「实验过程」文本列，并确认「名称」「天气」「温度」「空气流通状况」「试验目的」「实验条件」「实验结论」「备注」为文本字段，「日期」为日期字段，「相对湿度」为数字字段，「地点」为单选字段，「操作员」「参加人员」为人员字段。飞书自建应用需获得该表字段读取、记录新增以及通讯录用户读取权限，并将目标 Base 授权给应用。目标 Base、表格和记录链接域名可通过 `LARK_DEVELOPMENT_BASE_TOKEN`、`LARK_DEVELOPMENT_TABLE_ID` 和 `LARK_DEVELOPMENT_BASE_URL` 配置。
 
-## Mac mini 交接
+## 交接
 
-在 Mac mini 上可以直接使用项目虚拟环境启动 Web 工作台：
+虚拟环境启动 Web 工作台：
 
 ```bash
 python3 -m venv .venv
