@@ -6,9 +6,9 @@
 
 ## 命令行维护
 
-本地 Excel 同步和命令行识别需要已授权的 `lark-cli`。默认同步源是「迪美实验室 管理系统-2026」多维表格；可用环境变量 `LARK_BASE_URL` 覆盖。链接可以带 `table` 和 `view` 参数；导出的是整个 Base，程序按工作表名选择目标表，不使用视图筛选。
+本地 Excel 同步和命令行识别需要已授权的 `lark-cli`。同步源通过环境变量 `LARK_BASE_URL` 配置。链接可以带 `table` 和 `view` 参数；导出的是整个 Base，程序按工作表名选择目标表，不使用视图筛选。
 
-运行 `python run.py sync-master` 更新本地总表。若要通过命令行识别并回填，将 JPG、JPEG、PNG 或 PDF 放入 `待识别图片`，配置 `DASHSCOPE_API_KEY` 后运行 `python run.py run`。程序先导出数据，再开始识别。回填目标为「√ 菌落总数」表；覆盖 `LARK_BASE_URL` 时应指向同一个 Base。
+运行 `python run.py sync-master` 更新本地总表。若要通过命令行识别并回填，将 JPG、JPEG、PNG 或 PDF 放入 `待识别图片`，配置 `DASHSCOPE_API_KEY` 后运行 `python run.py run`。程序先导出数据，再开始识别。回填目标由 `LARK_BASE_TOKEN` 和 `LARK_TABLE_ID` 配置，`LARK_BASE_URL` 应指向同一个 Base。
 
 同步前请关闭 Excel 中已打开的业务总表。若授权、导出、下载或字段校验失败，原总表保持不变，本轮不启动 OCR。文件被 Excel 占用时，关闭后重新执行即可。成功同步立即生效，即使随后 OCR 或飞书回传失败，也不会恢复上一轮本地数据。同步不创建备份，临时导出文件会清理。
 
@@ -32,18 +32,33 @@
 
 任务、结果和上传文件保存在 `.data/`。上传文件保留 14 天，批次记录保留 90 天。飞书 OAuth 的登录范围由应用的可用范围控制。后端以该自建应用的身份访问目标 Base，「菌落总数」需要读取字段和记录并更新两个 `-ocr` 文本字段的权限。
 
-1. 安装 Python 3.11 及以上和 Node.js 20 及以上，并在项目根目录复制 `.env.example` 为 `.env`，填写飞书应用 ID、应用密钥、DashScope API Key 和会话签名密钥。应用 ID/密钥在飞书开放平台自建应用的凭证页面查看；应用密钥只保存在本机 `.env`，不要发到聊天、不要提交到 Git，也不要改存 JSON。`.env` 已被 Git 忽略。
+1. 安装 Python 3.11 及以上和 Node.js 20 及以上，并在项目根目录复制 `.env.example` 为 `.env`，填写飞书应用 ID、应用密钥、DashScope API Key、会话签名密钥以及目标 Base 和表格配置。应用 ID/密钥在飞书开放平台自建应用的凭证页面查看；应用密钥只保存在本机 `.env`，不要发到聊天、不要提交到 Git，也不要改存 JSON。`.env` 已被 Git 忽略。
 2. 在飞书开放平台配置 OAuth 回调地址。先用 HTTPS 隧道指向本机 `127.0.0.1:8000`，把当前隧道的 HTTPS 地址填入 `.env` 的 `PUBLIC_BASE_URL`，并将 `{PUBLIC_BASE_URL}/api/auth/callback` 加入应用的重定向地址。隧道地址变化后要同步更新这两处配置。
-3. 安装依赖并构建前端：`python -m pip install -r requirements.txt`、`npm --prefix web install`、`npm --prefix web run build`。
+3. 安装依赖并构建前端：`python -m pip install -r requirements.txt`、`npm ci --prefix web`、`npm run build --prefix web`。
 4. 启动 `python run.py web`，再启动 HTTPS 隧道。浏览器打开隧道根地址确认侧栏页面可访问。
 5. 在飞书开放平台将应用可用范围设置为允许测试的人员或部门。在现有「扩展脚本」入口使用工作台根地址。前端构建和 OCR 服务重启后，重新打开侧栏加载新版。用同一地址在浏览器验证登录及模块切换。
 
 `SESSION_SIGNING_SECRET` 是本机后端签发登录会话时使用的随机密钥，类似服务器专用密码，不是飞书给你的凭据，也不需要记忆或分享。可运行 `python -c "import secrets; print(secrets.token_urlsafe(48))"` 生成后填入 `.env`。它至少需要 32 个字符；丢失时可重新生成，之后所有登录用户重新登录即可。测试前确认两个 `-ocr` 字段存在且为文本字段。
 
-菌落总数的目标 Base 和表格通过后端的 `LARK_BASE_TOKEN` 和 `LARK_TABLE_ID` 配置。每个批次保存上传时解析出的目标。`PUBLIC_BASE_URL` 必须与打开工作台时的 origin 完全一致，OAuth 回调域名也需在飞书应用配置中允许。交接到公司服务器时，需要一并迁移正式域名、飞书应用配置与权限、环境变量及持久化数据目录，并配置 HTTPS 反向代理和进程守护。
+菌落总数的目标 Base 和表格通过后端的 `LARK_BASE_TOKEN` 和 `LARK_TABLE_ID` 配置。每个批次保存上传时解析出的目标。`PUBLIC_BASE_URL` 必须与打开工作台时的 origin 完全一致，OAuth 回调域名也需在飞书应用配置中允许。交接到 Mac mini 或其他服务器时，需要一并迁移飞书应用配置与权限、环境变量及持久化数据目录。当前 Web worker 按单进程运行，多个副本共享 SQLite 数据目录不受支持。上传文件默认单个不超过 50 MiB，每批最多 20 个文件，每个 PDF 最多 100 页，可通过 `OCR_MAX_FILE_BYTES`、`OCR_MAX_FILES_PER_JOB` 和 `OCR_MAX_PDF_PAGES` 调整。
 
 ## 开发原始记录 OCR
 
 在工作台顶部选择「开发原始记录」。工作台按页识别并建议实验分组。操作人员对照扫描页确认首页和续页，编辑字段，再提交单条或批量记录。每条记录使用固定的飞书 `client_token`，提交失败的草稿使用同一标识重试。
 
 目标表需具备「实验过程」文本列，并确认「名称」「天气」「温度」「空气流通状况」「试验目的」「实验条件」「实验结论」「备注」为文本字段，「日期」为日期字段，「相对湿度」为数字字段，「地点」为单选字段，「操作员」「参加人员」为人员字段。飞书自建应用需获得该表字段读取、记录新增以及通讯录用户读取权限，并将目标 Base 授权给应用。目标 Base、表格和记录链接域名可通过 `LARK_DEVELOPMENT_BASE_TOKEN`、`LARK_DEVELOPMENT_TABLE_ID` 和 `LARK_DEVELOPMENT_BASE_URL` 配置。
+
+## Mac mini 交接
+
+在 Mac mini 上可以直接使用项目虚拟环境启动 Web 工作台：
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+npm ci --prefix web
+npm run build --prefix web
+cp .env.example .env
+.venv/bin/python run.py web
+```
+
+首次启动前填写 `.env` 中的必填项，并确认 `OCR_DATA_DIR` 指向 Mac mini 上需要长期保留的目录。需要开机自动启动时，可使用 macOS `launchd` 或其他进程管理工具运行同一条 `.venv/bin/python run.py web` 命令。升级前停止服务，备份 `OCR_DATA_DIR`，完成依赖安装和前端构建后再启动。

@@ -10,6 +10,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 from .records import ExtractionError, build_rows, missing_rows, parse_model_json
 from .master import MASTER_NAME, apply_results, normalized_form, write_audit, write_operator_report
 from .model import ModelError, recognize, recognize_bytes
@@ -22,6 +24,7 @@ from .publish import PublishError, publish_results
 from .worklock import workspace_lock
 
 ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT / ".env")
 INPUT_TYPES = {".jpg", ".jpeg", ".png", ".pdf"}
 
 

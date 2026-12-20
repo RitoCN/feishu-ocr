@@ -77,4 +77,5 @@ export interface Health {
   missing_config: string[]
   queue_size: number
   active_job_id: string | null
+  workflows?: Partial<Record<Workflow, { configured: boolean; missing_config: string[] }>>
 }

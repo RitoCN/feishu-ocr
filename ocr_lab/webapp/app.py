@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
+import fitz
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
@@ -61,7 +62,8 @@ def _upload_name(filename: str | None) -> str:
     return name
 
 
-async def _save_upload(upload: UploadFile, destination: Path, filename: str) -> dict[str, Any]:
+async def _save_upload(upload: UploadFile, destination: Path, filename: str, *, max_bytes: int,
+                       max_pdf_pages: int) -> dict[str, Any]:
     extension = Path(filename).suffix.lower()
     if extension not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=415, detail=f"不支持的文件类型：{extension or '无扩展名'}")
@@ -76,6 +78,8 @@ async def _save_upload(upload: UploadFile, destination: Path, filename: str) -> 
                     prefix.extend(chunk[:16 - len(prefix)])
                 digest.update(chunk)
                 size += len(chunk)
+                if size > max_bytes:
+                    raise HTTPException(status_code=413, detail=f"文件超过大小限制（{max_bytes} 字节）：{filename}")
                 output.write(chunk)
     finally:
         await upload.close()
@@ -89,6 +93,18 @@ async def _save_upload(upload: UploadFile, destination: Path, filename: str) -> 
     if not valid:
         destination.unlink(missing_ok=True)
         raise HTTPException(status_code=415, detail=f"文件内容与扩展名不匹配：{filename}")
+    if extension == ".pdf":
+        try:
+            with fitz.open(destination) as document:
+                if document.page_count > max_pdf_pages:
+                    destination.unlink(missing_ok=True)
+                    raise HTTPException(status_code=413,
+                                        detail=f"PDF 页数超过限制（{max_pdf_pages} 页）：{filename}")
+        except HTTPException:
+            raise
+        except (OSError, RuntimeError, ValueError) as exc:
+            destination.unlink(missing_ok=True)
+            raise HTTPException(status_code=415, detail=f"PDF 文件无法读取：{filename}") from exc
     return {"filename": filename, "path": str(destination), "size_bytes": size, "sha256": digest.hexdigest()}
 
 
@@ -155,18 +171,25 @@ def create_app(config: Settings | None = None, *, start_worker: bool = True) -> 
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
-        try:
-            validate_runtime_config(active)
-            configured = True
-            missing: list[str] = []
-        except RuntimeError as exc:
-            configured = False
-            missing = str(exc).removeprefix("缺少服务配置：").split(", ")
+        workflow_status: dict[str, dict[str, Any]] = {}
+        missing: list[str] = []
+        for workflow in ("colony", "development"):
+            try:
+                validate_runtime_config(active, workflow)
+            except RuntimeError as exc:
+                workflow_missing = [item for item in str(exc).removeprefix("缺少服务配置：").split(", ") if item]
+                workflow_status[workflow] = {"configured": False, "missing_config": workflow_missing}
+                missing.extend(workflow_missing)
+            else:
+                workflow_status[workflow] = {"configured": True, "missing_config": []}
+        configured = all(item["configured"] for item in workflow_status.values())
+        missing = list(dict.fromkeys(missing))
         with connect(db_path) as db:
             queue_size = db.execute("SELECT COUNT(*) FROM jobs WHERE status='queued'").fetchone()[0]
             active_job = db.execute("SELECT id FROM jobs WHERE status='processing' LIMIT 1").fetchone()
         return {"ok": True, "configured": configured, "missing_config": missing,
-                "queue_size": queue_size, "active_job_id": active_job["id"] if active_job else None}
+                "queue_size": queue_size, "active_job_id": active_job["id"] if active_job else None,
+                "workflows": workflow_status}
 
     @app.get("/api/jobs")
     def recent_jobs(limit: int = Query(default=20, ge=1, le=20),
@@ -185,9 +208,12 @@ def create_app(config: Settings | None = None, *, start_worker: bool = True) -> 
                          user: dict = Depends(auth)) -> dict[str, Any]:
         if not files:
             raise HTTPException(status_code=400, detail="至少选择一个扫描文件")
+        if len(files) > active.max_files_per_job:
+            raise HTTPException(status_code=413,
+                                detail=f"一次最多上传 {active.max_files_per_job} 个文件")
         try:
-            base_token, table_id = active.target_for(workflow)
             validate_runtime_config(active, workflow)
+            base_token, table_id = active.target_for(workflow)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
@@ -199,7 +225,9 @@ def create_app(config: Settings | None = None, *, start_worker: bool = True) -> 
             for position, upload in enumerate(files, 1):
                 name = _upload_name(upload.filename)
                 destination = job_dir / f"{position:04d}_{uuid.uuid4().hex}{Path(name).suffix.lower()}"
-                staged.append(await _save_upload(upload, destination, name))
+                staged.append(await _save_upload(upload, destination, name,
+                                                 max_bytes=active.max_file_bytes,
+                                                 max_pdf_pages=active.max_pdf_pages))
             result = create_job(db_path, user["sub"], staged, workflow=workflow,
                                 base_token=base_token, table_id=table_id)
             result["files"] = [{"filename": item["filename"], "size_bytes": item["size_bytes"]} for item in staged]

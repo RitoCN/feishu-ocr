@@ -4,6 +4,12 @@ __pycache__/
 .pytest_cache/
 .pdf_*_preview.jpg
 .pdf_contact_preview.jpg
+*.doc
+*.docx
+*.xls
+*.xlsx
+*.pdf
+.DS_Store
 输出数据/*
 已识别图片/*
 待识别图片/*
